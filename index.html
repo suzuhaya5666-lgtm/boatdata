@@ -2758,7 +2758,10 @@ function demeAdjust(q, order, ents, racers, bi, model, race) {
   return { q: out, used, ev: combo.eval, Z, items, contrib };
 }
 // 予想決まり手: 場の平均の決まり手に、展示・平均ST・オリジナル展示・決まり手率の差を足す(scripts/model.py の kim_design と同じ並び)
-function kimPredict(km, model, Z, order, racers) {
+// 3コースがB級のときの決まり手の補正(勝つ確率はそのまま、勝ち方の割合だけ)。予想決まり手はB級の3コースのまくりを少なく見ていた
+// (2025/10〜2026/4 で決め、2026/5〜11 で確認: 決まり手の的中 50.6%→52.2%)。ほかのコースのB級は、期間でずれの向きがそろわなかったので直さない
+const KIM_B3 = { 差し: 1.0, まくり: 1.15, まくり差し: 0.85 };
+function kimPredict(km, model, Z, order, racers, cls3) {
   const vm = km?.venues?.[state.venue];
   if (!vm || !Z) return null;
   const ALT = km.alt, TY = ["逃げ", "差し", "まくり", "まくり差し"], K3 = ["差し", "まくり", "まくり差し"];
@@ -2790,7 +2793,12 @@ function kimPredict(km, model, Z, order, racers) {
   const mx = Math.max(...sc);
   const ex = sc.map((v) => Math.exp(v - mx));
   const sum = ex.reduce((a, b) => a + b, 0);
-  return ALT.map(([k, t], a) => ({ k, t, p: ex[a] / sum, avg: vm.avg[a] }));
+  const out = ALT.map(([k, t], a) => ({ k, t, p: ex[a] / sum, avg: vm.avg[a] }));
+  if (String(cls3 || "").startsWith("B")) {
+    const r3 = out.filter((r) => r.k === 3), tot = r3.reduce((x, r) => x + r.p, 0), adj = r3.reduce((x, r) => x + r.p * (KIM_B3[r.t] ?? 1), 0);
+    if (adj > 0) r3.forEach((r) => { r.p = r.p * (KIM_B3[r.t] ?? 1) * tot / adj; });
+  }
+  return out;
 }
 function kimCardHtml(pred, vname) {
   if (!pred) return "";
@@ -2969,7 +2977,7 @@ async function drawDemeTab(v, race, keepPos) {
   }
   // 予想決まり手: 決まり手補正を選んでいれば、その決まり手を見込みの割合だけ混ぜる
   const kimPredH = (() => {
-    const pr = kimPredict(kimModel, model, adjH.Z, order, racers);
+    const pr = kimPredict(kimModel, model, adjH.Z, order, racers, ents[order[3]]?.class);
     if (!pr) return pr;
     let out = pr;
     if (kimUse) out = out.map((r) => ({ ...r, p: (1 - kimUse.w) * r.p + (r.k === kimUse.c && r.t === kimUse.k ? kimUse.w : 0) }));
