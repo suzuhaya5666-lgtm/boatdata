@@ -87,6 +87,38 @@ function ana12(tri, o3) {
   return out;
 }
 
+// 穴12点・絞り込み(ana12x): 12倍未満の目を除いて期待値(確率×オッズの合計)が最大の形を選び直し、12倍以上の目だけ買う。
+//   予想逃げ率が場平均(枠なりのレースで1コースが1着の率、2023/11〜2026/11)より5pt以上低く、買う目の期待値(平均)が1.4以上のときだけ。
+//   過去データ(2025/11〜2026/11・主な5場・最終オッズ)で 2,407R 回収85.6%(前半85.5%・後半85.7%)。2026/11/30 に実績で追い始めた
+const NIGE_AVG = { "06": 0.552, "07": 0.581, "08": 0.605, "11": 0.547, "12": 0.591, "13": 0.602, "15": 0.584, "18": 0.641, "19": 0.625, "24": 0.64 };
+function ana12x(tri, o3, nige, code) {
+  const avg = NIGE_AVG[code];
+  if (!avg) return null;
+  const P = Object.fromEntries(tri.map((t) => [t.k, t.p]));
+  const B = ["1", "2", "3", "4", "5", "6"];
+  const comb = (a, n) => (n === 0 ? [[]] : a.flatMap((x, i) => comb(a.slice(i + 1), n - 1).map((r) => [x, ...r])));
+  const perm = (h, s2, s3) => h.flatMap((a) => s2.flatMap((b) => s3.filter((c) => a !== b && b !== c && a !== c).map((c) => `${a}-${b}-${c}`)));
+  const cands = [];
+  for (const h of B) {
+    const o = B.filter((x) => x !== h);
+    comb(o, 4).forEach((s) => cands.push(perm([h], s, s)));
+    comb(o, 3).forEach((s) => cands.push(perm([h], s, o)));
+  }
+  for (const hh of comb(B, 2)) {
+    const o = B.filter((x) => !hh.includes(x));
+    for (const c of o) for (const ex of o) if (ex !== c) cands.push(perm(hh, [...hh, c], B.filter((x) => x !== ex)));
+    comb(o, 2).forEach((s) => { const g = [...hh, ...s].sort(); cands.push(perm(hh, g, g)); });
+  }
+  const t3 = comb(B, 3);
+  for (let i = 0; i < t3.length; i++) for (let j = i + 1; j < t3.length; j++) cands.push([...perm(t3[i], t3[i], t3[i]), ...perm(t3[j], t3[j], t3[j])]);
+  let top = null, tv = -1;
+  for (const ks of cands) { const v = ks.reduce((s, k) => s + ((o3[k] || 0) >= 12 ? (P[k] || 0) * o3[k] : 0), 0); if (v > tv) { tv = v; top = ks; } }
+  const k = (top || []).filter((x) => (o3[x] || 0) >= 12);
+  const ev = k.length ? Math.round(tv / k.length * 10000) / 10000 : 0;
+  const cond = nige <= avg - 0.05;
+  return { k, ev, nige: Math.round(nige * 10000) / 10000, avg, buy: cond && ev >= 1.4 && k.length > 0 };
+}
+
 // 2連単1位の目を頭・2着に固定した3連単。3着は確率の低い艇を切る
 //   cut1: 1艇切(3点) / cut10・cut15・cut20: 3着になる確率の合計がその%を超えない所まで下から削る
 //   o2: その2連単のオッズ。syn: 各買い目の3連単の合成オッズ(オッズがある時だけ)。
@@ -225,6 +257,7 @@ function predict(code, race, bi, od, kake) {
     ex: hasOdds ? exs.slice(0, 3).filter(([k, p]) => o2[k] && p * o2[k] >= 1.2).sort((x, y) => y[1] * o2[y[0]] - x[1] * o2[x[0]]).slice(0, 1).map(([k, p]) => ({ k, p: r4(p), o: o2[k] })) : null,
     ana: hasOdds ? tri.filter((t) => (o3[t.k] || 0) >= 100 && t.p * o3[t.k] >= 1.5).sort((x, y) => y.p * o3[y.k] - x.p * o3[x.k]).slice(0, 5).map(one) : null,
     ana12: hasOdds ? ana12(tri, o3) : null,
+    ana12x: hasOdds ? ana12x(tri, o3, win[String(order[1])] || 0, code) : null,
     ex3: ex3(tri, exs, o3, o2),
     ...(blendBets(tri, o3, o2) || {}),
     // 2連複(本命寄りの出目確率): 確率上位3つと、その中で期待値が一番高い目(1.3以上なら買い)

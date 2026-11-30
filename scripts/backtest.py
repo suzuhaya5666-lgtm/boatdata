@@ -27,7 +27,9 @@ import model as M  # noqa: E402
 from collect import DATA  # noqa: E402
 
 OUT = os.path.join(DATA, "model", "backtest.json")
-STRATS = ["post_hon", "pre_hon", "post_ex1", "pre_ex1", "bal", "ex", "ana", "ana12", "ana12_f5", "ex3_10sw", "ex3_20"]
+STRATS = ["post_hon", "pre_hon", "post_ex1", "pre_ex1", "bal", "ex", "ana", "ana12", "ana12_f5", "ana12x", "ex3_10sw", "ex3_20"]
+# 穴12点・絞り込みの場平均(枠なりで1コースが1着の率、2023/11〜2026/11)。pred.js の NIGE_AVG と同じ
+NIGE_AVG = {"06": 0.552, "07": 0.581, "08": 0.605, "11": 0.547, "12": 0.591, "13": 0.602, "15": 0.584, "18": 0.641, "19": 0.625, "24": 0.64}
 B = ["1", "2", "3", "4", "5", "6"]
 
 
@@ -141,7 +143,7 @@ def ana12(P, o3):
     return best
 
 
-def choose(tri, o3, o2, fav):
+def choose(tri, o3, o2, fav, nige=None, code=None):
     """tri: [(買い目, 確率)] 確率の高い順。返り値 {買い方: [(買い目, 金額)]}"""
     P = dict(tri)
     ex = collections.defaultdict(float)
@@ -165,6 +167,18 @@ def choose(tri, o3, o2, fav):
     out["ana12"] = [(k, 100) for k in a12]
     if fav >= 5:
         out["ana12_f5"] = list(out["ana12"])
+    # 穴12点・絞り込み: 12倍未満を除いて選び直し、場平均より5pt以上低い逃げ率・期待値1.4以上のときだけ
+    avg = NIGE_AVG.get(code)
+    if avg and nige is not None and nige <= avg - 0.05:
+        bv, bk = -1, None
+        for cands in SHAPES.values():
+            for ks in cands:
+                v = sum(P.get(k, 0) * o3[k] for k in ks if (o3.get(k) or 0) >= 12)
+                if v > bv:
+                    bv, bk = v, ks
+        kk = [k for k in bk if (o3.get(k) or 0) >= 12]
+        if kk and bv / len(kk) >= 1.4:
+            out["ana12x"] = [(k, 100) for k in kk]
     # 2連単1位固定
     top, pt = exs[0]
     rest = sorted([(k, p) for k, p in tri if k.startswith(top + "-")], key=lambda x: -x[1])
@@ -214,7 +228,7 @@ def main():
             p = pr[tag][i]
             order = np.argsort(-p)
             tri = [(keys[j], float(p[j])) for j in order]
-            ch = choose(tri, o3, o2, fav)
+            ch = choose(tri, o3, o2, fav, float(sum(p[j] for j, (a, b, c) in enumerate(M.PERMS) if a == 1)), code)
             names = {"hon": f"{tag}_hon", "ex1": f"{tag}_ex1"}
             for k, items in ch.items():
                 name = names.get(k, k)
