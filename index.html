@@ -2854,7 +2854,8 @@ async function computeDeme(race, lean) {
   const kc = lean === 0 || lean === "0" ? {} : kakeByCourse(await kakeConds(state.date, vc, race), order);
   const slitTab = await cached("data/model/slit_table.json").catch(() => null);
   const kimTab = state.kims?.[`${state.date}_${vc}_${race.no}`] ? await cached("data/model/kim_table.json").catch(() => null) : null;
-  const tri = kimScenario(slitApply(kakeTri(demeTri(eyeQ(adj.q, model, order, state.eyes?.[`${state.date}_${vc}_${race.no}`]), model, lean ?? leanOf()), kc), slitTab, order, racers, model, state.slits?.[`${state.date}_${vc}_${race.no}`]), kimTab, state.kims?.[`${state.date}_${vc}_${race.no}`])
+  const hk = `${state.date}_${vc}_${race.no}`, hu = state.human !== false;
+  const tri = kimScenario(slitApply(kakeTri(demeTri(eyeQ(adj.q, model, order, hu ? state.eyes?.[hk] : null), model, lean ?? leanOf()), kc), slitTab, order, racers, model, hu ? state.slits?.[hk] : null), kimTab, hu ? state.kims?.[hk] : null)
     .map((t) => ({ b: t.c.map((c) => order[c]), p: t.p }));
   const prob = {};  // 券種 -> {組番: 確率}
   const add = (bet, k, p) => { (prob[bet] = prob[bet] || {})[k] = (prob[bet][k] || 0) + p; };
@@ -2902,10 +2903,13 @@ async function drawDemeTab(v, race, keepPos) {
 
   const adj = demeAdjust(demeQ(order, racers, vs.venues[state.venue].all, model), order, ents, racers, bi, model, race);
   state.eyes = state.eyes || {};
+  // 人力補正(自分で予想したスリット・目展示補正・決まり手補正)を表に反映するか。なしでも入力は残す
+  const human = state.human !== false;
   const eye = state.eyes[key] || {};
   const eyeOn = Object.values(eye).some((x) => x);
-  const q = eyeQ(adj.q, model, order, eye);
-  if (eyeOn) adj.used.push("目展示");
+  const eyeUse = human ? eye : {};
+  const q = eyeQ(adj.q, model, order, eyeUse);
+  if (eyeOn && human) adj.used.push("目展示");
   const hasExh = adj.used.some((g) => g.startsWith("展示"));
   const boatOf = (c) => order[c];
   // 切る艇: その艇が3着以内に来ない前提で、残りの組み合わせだけで確率を出し直す
@@ -2919,14 +2923,33 @@ async function drawDemeTab(v, race, keepPos) {
   if (kakeL.length) adj.used.push("勝負駆け");
   const slitTab = await cached("data/model/slit_table.json").catch(() => null);
   state.slits = state.slits || {};
-  const slitM = state.slits[key];
+  const slitM = state.slits[key], slitUse = human ? slitM : null;
   state.kims = state.kims || {};
-  const kimSc = state.kims[key];
+  const kimSc = state.kims[key], kimUse = human ? kimSc : null;
   const kimTab = await cached("data/model/kim_table.json").catch(() => null);
-  const triAll = kimScenario(slitApply(kakeTri(demeTri(q, model, lean), kakeC), slitTab, order, racers, model, slitM), kimTab, kimSc);
-  if (kimSc && kimTab) adj.used.push("決まり手補正");
+  const triAll = kimScenario(slitApply(kakeTri(demeTri(q, model, lean), kakeC), slitTab, order, racers, model, slitUse), kimTab, kimUse);
+  if (kimUse && kimTab) adj.used.push("決まり手補正");
   const slitSt = slitStOf(order, racers, model);
-  if (slitTab && (slitM?.on || slitSt)) adj.used.push(slitM?.on ? "スリット予想" : "仮想スリット");
+  if (slitTab && (slitUse?.on || slitSt)) adj.used.push(slitUse?.on ? "スリット予想" : "仮想スリット");
+  // 予想決まり手・各艇の査定にも目展示補正を入れる(展示タイムの材料が速い・遅いのと同じ扱い)
+  const fiE = model.features.indexOf("exh");
+  const eyeSec = (k) => -(eyeUse[order[k]] || 0) * EYE_SEC;
+  let adjH = adj;
+  if (human && eyeOn && fiE >= 0 && adj.Z) {
+    const Z2 = {}, C2 = {};
+    for (let k = 1; k <= 6; k++) {
+      Z2[k] = [...adj.Z[k]]; Z2[k][fiE] += eyeSec(k) / model.sd[fiE];
+      C2[k] = [0, 1, 2].map((j) => [...(adj.contrib?.[k]?.[j] || []), model.coef[j][fiE + 1] * eyeSec(k) / model.sd[fiE]]);
+    }
+    adjH = { ...adj, Z: Z2, contrib: C2,
+      items: [...(adj.items || []), { name: "目展示補正", disp: [0, 1, 2, 3, 4, 5, 6].map((k) => k ? (EYE_LV.find(([x]) => x === (eyeUse[order[k]] || 0))?.[1] ?? "普通") : null) }] };
+  }
+  // 予想決まり手: 決まり手補正を選んでいれば、その決まり手を見込みの割合だけ混ぜる
+  const kimPredH = (() => {
+    const pr = kimPredict(kimModel, model, adjH.Z, order, racers);
+    if (!pr || !kimUse) return pr;
+    return pr.map((r) => ({ ...r, p: (1 - kimUse.w) * r.p + (r.k === kimUse.c && r.t === kimUse.k ? kimUse.w : 0) }));
+  })();
   // スリット予想のカード: 自動(想定STから) / 自分で各コースの段階を選ぶ
   const slitCard = () => {
     if (!slitTab) return "";
@@ -3092,6 +3115,11 @@ async function drawDemeTab(v, race, keepPos) {
     })() : ""}
     ${featCard(model, adj)}
     <div class="card">
+      <h2>人力補正</h2>
+      <div class="pills"><button class="pill2 ${human ? "on" : ""}" data-human="1">あり</button><button class="pill2 ${human ? "" : "on"}" data-human="0">なし</button></div>
+      <div class="note">${human ? "自分で予想したスリット・目展示補正・決まり手補正を、下の着順確率・予想決まり手・各艇の査定・逃げたときの2着・出目のランキングに反映しています。" : "人力補正を抜いた、予想そのままの数字を出しています（スリットは自動の仮想スリット）。付けた補正は残っているので、「あり」に戻すとまた反映されます。"}${[slitM?.on ? "スリット予想" : "", eyeOn ? "目展示補正" : "", kimSc ? "決まり手補正" : ""].filter(Boolean).length ? `<br>付けている補正: ${[slitM?.on ? "スリット予想" : "", eyeOn ? "目展示補正" : "", kimSc ? "決まり手補正" : ""].filter(Boolean).join("・")}` : "<br>まだ補正は付けていません。"}</div>
+    </div>
+    <div class="card">
       <h2>予想の寄せ方</h2>
       <div class="pills">${LEANS.map(([k, l]) => `<button class="pill2 ${lean === k ? "on" : ""}" data-lean="${k}">${l}</button>`).join("")}</div>
       <div class="note">出目確率は1着・2着・3着をほぼ別々に決めるので、「1号艇が逃げたら2着は2・3号艇が多い」「4がまくると5が続く」といった着どうしの結びつきが弱めです。<b>本命寄り</b>はその結びつきを過去の実際の割合で補正し、本命〜中穴(2000円くらいまで)がよく当たるようになります。<b>穴寄り</b>は補正なし(今までの出目確率)で、5000円以上の決着の確率の付け方はこちらが少し良いです。<b>中間</b>は半分だけ補正。ここで選んだものが、着順確率・3連単ランキング・オッズの期待値などに使われます（荒れアラートはいつも補正なしで判定）。</div>
@@ -3103,8 +3131,8 @@ async function drawDemeTab(v, race, keepPos) {
       <div class="tbl"><table class="cmp"><thead><tr><th>コース</th><th>枠</th><th>選手</th><th>1着</th><th>2着</th><th>3着</th><th>2連対</th><th>3連対</th></tr></thead>
         <tbody>${rows}</tbody></table></div>
     </div>
-    ${kimCardHtml(kimPredict(kimModel, model, adj.Z, order, racers), v.name)}
-    ${buffCard(adj, order)}
+    ${kimCardHtml(kimPredH, v.name)}
+    ${buffCard(adjH, order)}
     ${nige2Card()}
     <div class="card">
       <h2>頭固定</h2>
@@ -3182,7 +3210,7 @@ async function drawDemeTab(v, race, keepPos) {
   $("view-race").querySelectorAll("[data-buffj]").forEach((b) => b.onclick = () => { state.buffJ = Number(b.dataset.buffj); drawDemeTab(v, race, true); });
   const ba = $("buffAll");
   if (ba) ba.onclick = () => { state.buffAll = !state.buffAll; drawDemeTab(v, race, true); };
-  $("view-race").querySelectorAll("[data-buff]").forEach((b) => b.onclick = () => openBuff(adj, order, ents, Number(b.dataset.buff)));
+  $("view-race").querySelectorAll("[data-buff]").forEach((b) => b.onclick = () => openBuff(adjH, order, ents, Number(b.dataset.buff)));
   $("view-race").querySelectorAll("[data-lean]").forEach((b) => b.onclick = () => {
     state.lean = b.dataset.lean; store.set("lean", state.lean); drawDemeTab(v, race, true);
   });
@@ -3203,6 +3231,8 @@ async function drawDemeTab(v, race, keepPos) {
   });
   const rc = $("resetCut");
   if (rc) rc.onclick = () => { delete state.cuts[key]; delete state.heads[key]; drawDemeTab(v, race, true); };
+  // 人力補正のあり・なし
+  $("view-race").querySelectorAll("[data-human]").forEach((b) => b.onclick = () => { state.human = b.dataset.human === "1"; drawDemeTab(v, race, true); });
   // 決まり手補正
   $("view-race").querySelectorAll("[data-kim]").forEach((b) => b.onclick = () => {
     const [c, k] = b.dataset.kim.split(":"), cur = state.kims[key];
