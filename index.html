@@ -2127,6 +2127,26 @@ function kimScenario(tri, tab, sc) {
   if (!ss) return tri;
   return tri.map((t, i) => ({ ...t, p: (1 - sc.w) * t.p + sc.w * S[i] / ss })).sort((x, y) => y.p - x.p);
 }
+// 目展示の伸び: 艇番ごとに -2〜+2。良ければ、その艇がまくって勝つ展開(1コースは逃げ)を1段 NOBI_MIX だけ混ぜる(並びは決まり手補正と同じ過去のまくり)。
+// 悪ければ、その艇の1着を1段 NOBI_DOWN 倍にする。強さは仮の値(データで決めたものではない)
+const NOBI_MIX = 0.06, NOBI_DOWN = 0.85;
+const nobiKim = (c) => c === 1 ? "逃げ" : "まくり";
+function nobiTri(tri, tab, order, nobi) {
+  if (!nobi || !tab) return tri;
+  let out = tri;
+  for (const [b, lv] of Object.entries(nobi)) {
+    const c = order.indexOf(Number(b));
+    if (!lv || c < 1) continue;
+    if (lv > 0) out = kimScenario(out, tab, { c, k: nobiKim(c), w: NOBI_MIX * lv });
+    else {
+      const f = Math.pow(NOBI_DOWN, -lv);
+      out = out.map((t) => ({ ...t, p: t.c[0] === c ? t.p * f : t.p }));
+      const sm = out.reduce((x, y) => x + y.p, 0);
+      out = out.map((t) => ({ ...t, p: t.p / sm })).sort((x, y) => y.p - x.p);
+    }
+  }
+  return out;
+}
 // 出目確率にスリットを反映する。manual(画面で自分が予想した形 {on, lv, w})があればそれを、なければ自動の仮想スリット(重みは表の auto.w)
 function slitApply(tri, tab, order, racers, model, manual) {
   if (!tab) return tri;
@@ -2853,9 +2873,9 @@ async function computeDeme(race, lean) {
   // 勝負駆けの補正(荒れアラートは補正なしで作った境目なので lean=0 のときはかけない)
   const kc = lean === 0 || lean === "0" ? {} : kakeByCourse(await kakeConds(state.date, vc, race), order);
   const slitTab = await cached("data/model/slit_table.json").catch(() => null);
-  const kimTab = state.kims?.[`${state.date}_${vc}_${race.no}`] ? await cached("data/model/kim_table.json").catch(() => null) : null;
+  const kimTab = state.kims?.[`${state.date}_${vc}_${race.no}`] || state.nobis?.[`${state.date}_${vc}_${race.no}`] ? await cached("data/model/kim_table.json").catch(() => null) : null;
   const hk = `${state.date}_${vc}_${race.no}`, hu = state.human !== false;
-  const tri = kimScenario(slitApply(kakeTri(demeTri(eyeQ(adj.q, model, order, hu ? state.eyes?.[hk] : null), model, lean ?? leanOf()), kc), slitTab, order, racers, model, hu ? state.slits?.[hk] : null), kimTab, hu ? state.kims?.[hk] : null)
+  const tri = nobiTri(kimScenario(slitApply(kakeTri(demeTri(eyeQ(adj.q, model, order, hu ? state.eyes?.[hk] : null), model, lean ?? leanOf()), kc), slitTab, order, racers, model, hu ? state.slits?.[hk] : null), kimTab, hu ? state.kims?.[hk] : null), kimTab, order, hu ? state.nobis?.[hk] : null)
     .map((t) => ({ b: t.c.map((c) => order[c]), p: t.p }));
   const prob = {};  // 券種 -> {組番: 確率}
   const add = (bet, k, p) => { (prob[bet] = prob[bet] || {})[k] = (prob[bet][k] || 0) + p; };
@@ -2927,8 +2947,11 @@ async function drawDemeTab(v, race, keepPos) {
   state.kims = state.kims || {};
   const kimSc = state.kims[key], kimUse = human ? kimSc : null;
   const kimTab = await cached("data/model/kim_table.json").catch(() => null);
-  const triAll = kimScenario(slitApply(kakeTri(demeTri(q, model, lean), kakeC), slitTab, order, racers, model, slitUse), kimTab, kimUse);
+  state.nobis = state.nobis || {};
+  const nobi = state.nobis[key] || {}, nobiOn = Object.values(nobi).some((x) => x), nobiUse = human ? nobi : null;
+  const triAll = nobiTri(kimScenario(slitApply(kakeTri(demeTri(q, model, lean), kakeC), slitTab, order, racers, model, slitUse), kimTab, kimUse), kimTab, order, nobiUse);
   if (kimUse && kimTab) adj.used.push("決まり手補正");
+  if (nobiOn && human) adj.used.push("伸び");
   const slitSt = slitStOf(order, racers, model);
   if (slitTab && (slitUse?.on || slitSt)) adj.used.push(slitUse?.on ? "スリット予想" : "仮想スリット");
   // 予想決まり手・各艇の査定にも目展示補正を入れる(展示タイムの材料が速い・遅いのと同じ扱い)
@@ -2947,8 +2970,16 @@ async function drawDemeTab(v, race, keepPos) {
   // 予想決まり手: 決まり手補正を選んでいれば、その決まり手を見込みの割合だけ混ぜる
   const kimPredH = (() => {
     const pr = kimPredict(kimModel, model, adjH.Z, order, racers);
-    if (!pr || !kimUse) return pr;
-    return pr.map((r) => ({ ...r, p: (1 - kimUse.w) * r.p + (r.k === kimUse.c && r.t === kimUse.k ? kimUse.w : 0) }));
+    if (!pr) return pr;
+    let out = pr;
+    if (kimUse) out = out.map((r) => ({ ...r, p: (1 - kimUse.w) * r.p + (r.k === kimUse.c && r.t === kimUse.k ? kimUse.w : 0) }));
+    for (const [b, lv] of Object.entries(nobiUse || {})) {
+      const c = order.indexOf(Number(b)), kt = nobiKim(c);
+      if (!lv || c < 1) continue;
+      if (lv > 0) { const w = NOBI_MIX * lv; out = out.map((r) => ({ ...r, p: (1 - w) * r.p + (r.k === c && r.t === kt ? w : 0) })); }
+      else { const f = Math.pow(NOBI_DOWN, -lv); out = out.map((r) => ({ ...r, p: r.k === c && r.t === kt ? r.p * f : r.p })); const sm = out.reduce((a, r) => a + r.p, 0); out = out.map((r) => ({ ...r, p: r.p / sm })); }
+    }
+    return out;
   })();
   // スリット予想のカード: 自動(想定STから) / 自分で各コースの段階を選ぶ
   const slitCard = () => {
@@ -3090,10 +3121,13 @@ async function drawDemeTab(v, race, keepPos) {
     <div class="card">
       <h2>目展示補正</h2>
       <div class="tbl"><table class="cmp"><thead><tr><th>艇</th><th>展示を見た評価</th></tr></thead><tbody>
-      ${[1, 2, 3, 4, 5, 6].map((b) => `<tr><td>${bb(b)} ${esc(ents[b]?.name || "")}</td><td><div class="pills">${EYE_LV.map(([x, l]) => `<button class="pill2 ${(eye[b] || 0) === x ? "on" : ""}" data-eye="${b}:${x}">${l}</button>`).join("")}</div></td></tr>`).join("")}
+      ${[1, 2, 3, 4, 5, 6].map((b) => `<tr><td>${bb(b)} ${esc(ents[b]?.name || "")}</td><td>
+        <div class="pills"><span class="sub">足</span>${EYE_LV.map(([x, l]) => `<button class="pill2 ${(eye[b] || 0) === x ? "on" : ""}" data-eye="${b}:${x}">${l}</button>`).join("")}</div>
+        <div class="pills" style="margin-top:4px"><span class="sub">伸び</span>${EYE_LV.map(([x, l]) => `<button class="pill2 ${(nobi[b] || 0) === x ? "on" : ""}" data-nobi="${b}:${x}">${l}</button>`).join("")}</div></td></tr>`).join("")}
       </tbody></table></div>
-      <div class="note">展示を見て、タイムには出ていないけれど伸びている・足が良く見える（または悪い）艇に付けます。1段で展示タイムが${EYE_SEC}秒速い（遅い）のと同じだけ、1〜3着の確率を動かします（「かなり」は${EYE_SEC * 2}秒分）。タイムに出ている分はもう入っているので、タイム以上に良い・悪いと見えた分だけ付けてください。付けたときだけ使い、予想の保存や集計には入りません。</div>
-      ${eyeOn ? '<button class="pill2" id="resetEye" style="margin-top:8px">目展示補正をすべて外す</button>' : ""}
+      <div class="note"><b>足</b>: 展示を見て、タイムには出ていないけれど足が良く見える（または悪い）艇に付けます。1段で展示タイムが${EYE_SEC}秒速い（遅い）のと同じだけ、1〜3着の確率を動かします（「かなり」は${EYE_SEC * 2}秒分）。タイムに出ている分はもう入っているので、タイム以上に良い・悪いと見えた分だけ付けてください。<br>
+        <b>伸び</b>: 良いと、その艇がまくって勝つ展開（1コースは逃げ）を1段${NOBI_MIX * 100}%（「かなり」は${NOBI_MIX * 200}%）混ぜます。2・3着は過去のまくりのレースの並びに寄せます。悪いと、その艇の1着を1段${NOBI_DOWN}倍にします。予想決まり手のまくりにも同じだけ反映。強さは仮の値です。<br>どちらも付けたときだけ使い、予想の保存や集計には入りません。</div>
+      ${eyeOn || nobiOn ? '<button class="pill2" id="resetEye" style="margin-top:8px">目展示補正をすべて外す</button>' : ""}
     </div>
     ${kimTab ? (() => {
       const kr = kimSc ? kimRatio(kimTab, kimSc.c, kimSc.k) : null;
@@ -3117,7 +3151,7 @@ async function drawDemeTab(v, race, keepPos) {
     <div class="card">
       <h2>人力補正</h2>
       <div class="pills"><button class="pill2 ${human ? "on" : ""}" data-human="1">あり</button><button class="pill2 ${human ? "" : "on"}" data-human="0">なし</button></div>
-      <div class="note">${human ? "自分で予想したスリット・目展示補正・決まり手補正を、下の着順確率・予想決まり手・各艇の査定・逃げたときの2着・出目のランキングに反映しています。" : "人力補正を抜いた、予想そのままの数字を出しています（スリットは自動の仮想スリット）。付けた補正は残っているので、「あり」に戻すとまた反映されます。"}${[slitM?.on ? "スリット予想" : "", eyeOn ? "目展示補正" : "", kimSc ? "決まり手補正" : ""].filter(Boolean).length ? `<br>付けている補正: ${[slitM?.on ? "スリット予想" : "", eyeOn ? "目展示補正" : "", kimSc ? "決まり手補正" : ""].filter(Boolean).join("・")}` : "<br>まだ補正は付けていません。"}</div>
+      <div class="note">${human ? "自分で予想したスリット・目展示補正・決まり手補正を、下の着順確率・予想決まり手・各艇の査定・逃げたときの2着・出目のランキングに反映しています。" : "人力補正を抜いた、予想そのままの数字を出しています（スリットは自動の仮想スリット）。付けた補正は残っているので、「あり」に戻すとまた反映されます。"}${[slitM?.on ? "スリット予想" : "", eyeOn || nobiOn ? "目展示補正" : "", kimSc ? "決まり手補正" : ""].filter(Boolean).length ? `<br>付けている補正: ${[slitM?.on ? "スリット予想" : "", eyeOn || nobiOn ? "目展示補正" : "", kimSc ? "決まり手補正" : ""].filter(Boolean).join("・")}` : "<br>まだ補正は付けていません。"}</div>
     </div>
     <div class="card">
       <h2>予想の寄せ方</h2>
@@ -3251,8 +3285,15 @@ async function drawDemeTab(v, race, keepPos) {
     if (!Object.keys(e).length) delete state.eyes[key];
     drawDemeTab(v, race, true);
   });
+  $("view-race").querySelectorAll("[data-nobi]").forEach((b) => b.onclick = () => {
+    const [bt, x] = b.dataset.nobi.split(":").map(Number);
+    const e = (state.nobis[key] ||= {});
+    if (x) e[bt] = x; else delete e[bt];
+    if (!Object.keys(e).length) delete state.nobis[key];
+    drawDemeTab(v, race, true);
+  });
   const rey = $("resetEye");
-  if (rey) rey.onclick = () => { delete state.eyes[key]; drawDemeTab(v, race, true); };
+  if (rey) rey.onclick = () => { delete state.eyes[key]; delete state.nobis[key]; drawDemeTab(v, race, true); };
   // スリット予想
   const slitOf = () => (state.slits[key] ||= { on: false, lv: [0, 0, 0, 0, 0, 0], w: 0.5 });
   $("view-race").querySelectorAll("[data-slmode]").forEach((b) => b.onclick = () => { slitOf().on = b.dataset.slmode === "manual"; drawDemeTab(v, race, true); });
