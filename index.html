@@ -3032,6 +3032,16 @@ async function drawDemeTab(v, race, keepPos) {
     keep = tri.reduce((a, t) => a + t.p, 0);
     tri = tri.map((t) => ({ ...t, p: t.p / keep }));
   }
+  // 頭固定の決まり手: 固定した艇がその決まり手で勝ったときの、過去の(2着,3着)の並びで組み直す
+  state.headKims = state.headKims || {};
+  const headC = head ? order.indexOf(head) : 0;
+  const headKim = head && KIM_OPTS[headC]?.includes(state.headKims[key]) ? state.headKims[key] : null;
+  const headKr = headKim && kimTab ? kimRatio(kimTab, headC, headKim) : null;
+  if (headKr) {
+    tri = tri.map((t) => ({ ...t, p: t.p * (headKr.r[`${t.c[1]}-${t.c[2]}`] ?? 1) }));
+    const sm = tri.reduce((a, t) => a + t.p, 0);
+    tri = tri.map((t) => ({ ...t, p: t.p / sm })).sort((x, y) => y.p - x.p);
+  }
   // 表に出す各着の確率は、120通りを足し合わせた本当の確率(コース別)
   const marg = {};
   for (let k = 1; k <= 6; k++) marg[k] = [0, 0, 0];
@@ -3172,6 +3182,8 @@ async function drawDemeTab(v, race, keepPos) {
       <h2>頭固定</h2>
       <div class="slots">${[1, 2, 3, 4, 5, 6].map((b) => `<button class="slot headbtn ${head === b ? "on" : ""}" data-head="${b}"><small>${head === b ? "1着" : "&nbsp;"}</small>${bb(b)}</button>`).join("")}</div>
       <div class="note">${head ? `${bb(head)} が1着になる前提で、2・3着の確率を出し直しています。` : "1着に固定したい艇をタップすると、その艇が勝つ前提の確率に出し直します。"}</div>
+      ${head && kimTab ? `<div class="pills" style="margin-top:8px"><span class="sub">決まり手</span><button class="pill2 ${headKim ? "" : "on"}" data-headkim="">全部</button>${KIM_OPTS[headC].map((k) => `<button class="pill2 ${headKim === k ? "on" : ""}" data-headkim="${esc(k)}">${k}</button>`).join("")}</div>
+        <div class="note">${headKim ? `${bb(head)}（${headC}コース）が<b>${esc(headKim)}</b>で勝ったときの過去の2着・3着の並び（${headKr ? headKr.n.toLocaleString() : "-"}レース）で、下の出目ランキングを組み直しています。` : `「全部」は、${bb(head)}が勝つときの決まり手をすべて含んだ出目です。決まり手を選ぶと、その勝ち方のときの2着・3着の並びで組み直します。`}</div>` : ""}
       <h2 style="margin-top:14px">切る艇</h2>
       <div class="slots">${[1, 2, 3, 4, 5, 6].map((b) => `<button class="slot cutbtn ${cut.has(b) ? "on" : ""}" data-cut="${b}"><small>${cut.has(b) ? "切り" : "&nbsp;"}</small>${bb(b)}</button>`).join("")}</div>
       <div class="note">${cut.size ? `${[...cut].sort().map(bb).join("・")} が3着以内に来ない前提で、残りの組み合わせだけで確率を出し直しています。`
@@ -3259,12 +3271,17 @@ async function drawDemeTab(v, race, keepPos) {
   });
   $("view-race").querySelectorAll("[data-head]").forEach((b) => b.onclick = () => {
     const n = Number(b.dataset.head);
+    delete state.headKims[key];
     if (head === n) delete state.heads[key];
     else { state.heads[key] = n; if (state.cuts[key]) { state.cuts[key] = state.cuts[key].filter((x) => x !== n); if (!state.cuts[key].length) delete state.cuts[key]; } }
     drawDemeTab(v, race, true);
   });
   const rc = $("resetCut");
-  if (rc) rc.onclick = () => { delete state.cuts[key]; delete state.heads[key]; drawDemeTab(v, race, true); };
+  if (rc) rc.onclick = () => { delete state.cuts[key]; delete state.heads[key]; delete state.headKims[key]; drawDemeTab(v, race, true); };
+  $("view-race").querySelectorAll("[data-headkim]").forEach((b) => b.onclick = () => {
+    if (b.dataset.headkim) state.headKims[key] = b.dataset.headkim; else delete state.headKims[key];
+    drawDemeTab(v, race, true);
+  });
   // 人力補正のあり・なし
   $("view-race").querySelectorAll("[data-human]").forEach((b) => b.onclick = () => { state.human = b.dataset.human === "1"; drawDemeTab(v, race, true); });
   // 決まり手補正
