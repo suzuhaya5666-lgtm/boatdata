@@ -2089,6 +2089,23 @@ function slitTri(tri, ratio, w) {
   out.forEach((o) => { o.p /= s; });
   return out.sort((x, y) => y.p - x.p);
 }
+// 目展示補正: 自分が展示を見て付けた評価(艇番ごとに -2〜+2)を、展示タイムがその分(1段0.05秒)速い・遅いのと同じ効き方で着順確率に足す。
+// eye = {艇番: 段}。q はコース順の [1着, 2着, 3着] の確率。予想の保存には入れない(画面で付けたときだけ)
+const EYE_LV = [[-2, "かなり悪い"], [-1, "悪い"], [0, "普通"], [1, "良い"], [2, "かなり良い"]];
+const EYE_SEC = 0.05;
+function eyeQ(q, model, order, eye) {
+  const i = model?.features?.indexOf("exh");
+  if (!eye || i == null || i < 0 || !Object.values(eye).some((x) => x)) return q;
+  const out = {};
+  for (let k = 1; k <= 6; k++) out[k] = [0, 0, 0];
+  for (let j = 0; j < 3; j++) {
+    const c = model.coef[j][i + 1], sd = model.sd[i];
+    const w = [1, 2, 3, 4, 5, 6].map((k) => q[k][j] * Math.exp(c * (-(eye[order[k]] || 0) * EYE_SEC) / sd));
+    const s = w.reduce((a, b) => a + b, 0);
+    [1, 2, 3, 4, 5, 6].forEach((k, n) => { out[k][j] = w[n] / s; });
+  }
+  return out;
+}
 // 出目確率にスリットを反映する。manual(画面で自分が予想した形 {on, lv, w})があればそれを、なければ自動の仮想スリット(重みは表の auto.w)
 function slitApply(tri, tab, order, racers, model, manual) {
   if (!tab) return tri;
@@ -2815,7 +2832,7 @@ async function computeDeme(race, lean) {
   // 勝負駆けの補正(荒れアラートは補正なしで作った境目なので lean=0 のときはかけない)
   const kc = lean === 0 || lean === "0" ? {} : kakeByCourse(await kakeConds(state.date, vc, race), order);
   const slitTab = await cached("data/model/slit_table.json").catch(() => null);
-  const tri = slitApply(kakeTri(demeTri(adj.q, model, lean ?? leanOf()), kc), slitTab, order, racers, model, state.slits?.[`${state.date}_${vc}_${race.no}`])
+  const tri = slitApply(kakeTri(demeTri(eyeQ(adj.q, model, order, state.eyes?.[`${state.date}_${vc}_${race.no}`]), model, lean ?? leanOf()), kc), slitTab, order, racers, model, state.slits?.[`${state.date}_${vc}_${race.no}`])
     .map((t) => ({ b: t.c.map((c) => order[c]), p: t.p }));
   const prob = {};  // 券種 -> {組番: 確率}
   const add = (bet, k, p) => { (prob[bet] = prob[bet] || {})[k] = (prob[bet][k] || 0) + p; };
@@ -2862,7 +2879,11 @@ async function drawDemeTab(v, race, keepPos) {
   const custom = !!state.orders[key];
 
   const adj = demeAdjust(demeQ(order, racers, vs.venues[state.venue].all, model), order, ents, racers, bi, model, race);
-  const q = adj.q;
+  state.eyes = state.eyes || {};
+  const eye = state.eyes[key] || {};
+  const eyeOn = Object.values(eye).some((x) => x);
+  const q = eyeQ(adj.q, model, order, eye);
+  if (eyeOn) adj.used.push("目展示");
   const hasExh = adj.used.some((g) => g.startsWith("展示"));
   const boatOf = (c) => order[c];
   // 切る艇: その艇が3着以内に来ない前提で、残りの組み合わせだけで確率を出し直す
@@ -3017,6 +3038,14 @@ async function drawDemeTab(v, race, keepPos) {
       ${custom ? '<button class="pill2" id="resetOrder" style="margin-top:8px">' + (bi?.start?.length === 6 ? "展示進入" : "枠なり") + "に戻す</button>" : ""}
     </div>
     ${slitCard()}
+    <div class="card">
+      <h2>目展示補正</h2>
+      <div class="tbl"><table class="cmp"><thead><tr><th>艇</th><th>展示を見た評価</th></tr></thead><tbody>
+      ${[1, 2, 3, 4, 5, 6].map((b) => `<tr><td>${bb(b)} ${esc(ents[b]?.name || "")}</td><td><div class="pills">${EYE_LV.map(([x, l]) => `<button class="pill2 ${(eye[b] || 0) === x ? "on" : ""}" data-eye="${b}:${x}">${l}</button>`).join("")}</div></td></tr>`).join("")}
+      </tbody></table></div>
+      <div class="note">展示を見て、タイムには出ていないけれど伸びている・足が良く見える（または悪い）艇に付けます。1段で展示タイムが${EYE_SEC}秒速い（遅い）のと同じだけ、1〜3着の確率を動かします（「かなり」は${EYE_SEC * 2}秒分）。タイムに出ている分はもう入っているので、タイム以上に良い・悪いと見えた分だけ付けてください。付けたときだけ使い、予想の保存や集計には入りません。</div>
+      ${eyeOn ? '<button class="pill2" id="resetEye" style="margin-top:8px">目展示補正をすべて外す</button>' : ""}
+    </div>
     ${featCard(model, adj)}
     <div class="card">
       <h2>予想の寄せ方</h2>
@@ -3130,6 +3159,16 @@ async function drawDemeTab(v, race, keepPos) {
   });
   const rc = $("resetCut");
   if (rc) rc.onclick = () => { delete state.cuts[key]; delete state.heads[key]; drawDemeTab(v, race, true); };
+  // 目展示補正
+  $("view-race").querySelectorAll("[data-eye]").forEach((b) => b.onclick = () => {
+    const [bt, x] = b.dataset.eye.split(":").map(Number);
+    const e = (state.eyes[key] ||= {});
+    if (x) e[bt] = x; else delete e[bt];
+    if (!Object.keys(e).length) delete state.eyes[key];
+    drawDemeTab(v, race, true);
+  });
+  const rey = $("resetEye");
+  if (rey) rey.onclick = () => { delete state.eyes[key]; drawDemeTab(v, race, true); };
   // スリット予想
   const slitOf = () => (state.slits[key] ||= { on: false, lv: [0, 0, 0, 0, 0, 0], w: 0.5 });
   $("view-race").querySelectorAll("[data-slmode]").forEach((b) => b.onclick = () => { slitOf().on = b.dataset.slmode === "manual"; drawDemeTab(v, race, true); });
