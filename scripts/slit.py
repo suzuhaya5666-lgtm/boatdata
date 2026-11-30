@@ -54,7 +54,10 @@ def main():
     ap.add_argument("--from", dest="frm", default="")
     ap.add_argument("--to", default="99999999")
     ap.add_argument("--out", default=os.path.join(ROOT, "data", "stats", "slit.json"))
+    ap.add_argument("--table", default=os.path.join(ROOT, "data", "model", "slit_table.json"),
+                    help="出目確率の画面と予想(pred.js)が使う形の表。キーは1〜6コースの段階(-2=1艇身のぞく … 2=1艇身凹む)をカンマでつないだもの")
     a = ap.parse_args()
+    tbl = {"shape": collections.defaultdict(lambda: [0] * 7), "detail": collections.defaultdict(lambda: [0] * 7)}
     agg = {"shape": collections.defaultdict(lambda: {"n": 0, "w": [0] * 7, "r2": [0] * 7, "r3": [0] * 7, "venues": collections.Counter()}),
            "detail": collections.defaultdict(lambda: {"n": 0, "w": [0] * 7, "r2": [0] * 7, "r3": [0] * 7, "venues": collections.Counter()})}
     total, days = 0, []
@@ -79,6 +82,11 @@ def main():
                 base = (s[2] + s[3]) / 2
                 lv = {c: level(st[c] - base) for c in st}
                 total += 1
+                for kind, key in (("shape", ",".join(str((lv[c] > 0) - (lv[c] < 0)) for c in range(1, 7))), ("detail", ",".join(str(lv[c]) for c in range(1, 7)))):
+                    t = tbl[kind][key]
+                    t[0] += 1
+                    for c in range(1, 7):
+                        t[c] += pl[c] == 1
                 for kind, nm in (("shape", name(lv)), ("detail", name(lv, True))):
                     g = agg[kind][nm]
                     g["n"] += 1
@@ -93,6 +101,15 @@ def main():
     for kind in agg:
         out[kind] = {nm: {"n": g["n"], "win": g["w"][1:], "top2": g["r2"][1:], "top3": g["r3"][1:], "venues": dict(g["venues"])}
                      for nm, g in sorted(agg[kind].items(), key=lambda x: -x[1]["n"])}
+    allw = [sum(v[c] for v in tbl["shape"].values()) for c in range(1, 7)]
+    table = {"from": out["from"], "to": out["to"], "races": total, "near": NEAR, "half": HALF, "m": 30,
+             "win": [x / total for x in allw],
+             # 自動の仮想スリット: 想定ST(予報スリットと同じ)の中央値との差 × b に、ばらつき sd を乗せて形の確率を出す。重み w で出目確率へ
+             "auto": {"b": 0.43, "sd": 0.047, "w": 0.25, "n": 300},
+             "shape": dict(tbl["shape"]), "detail": {k: v for k, v in tbl["detail"].items() if v[0] >= 10}}
+    os.makedirs(os.path.dirname(a.table), exist_ok=True)
+    with open(a.table, "w", encoding="utf-8") as fp:
+        json.dump(table, fp, ensure_ascii=False, separators=(",", ":"))
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
     with open(a.out, "w", encoding="utf-8") as fp:
         json.dump(out, fp, ensure_ascii=False, separators=(",", ":"))

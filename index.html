@@ -2040,6 +2040,61 @@ function kakeByCourse(byBoat, order) {
   for (const [b, k] of Object.entries(byBoat || {})) { if (b === "g") { out.g = k; continue; } const c = order.indexOf(Number(b)); if (c > 0) out[c] = k; }
   return out;
 }
+// スリットの形(data/model/slit_table.json・scripts/slit.py)。各コースの段階: -2=1艇身のぞく -1=半艇身のぞく 0=並び 1=半艇身凹む 2=1艇身凹む
+// (6艇の本番STの中央値との差。0.05秒未満が並び、0.11秒以上が1艇身)。形ごとの1着率 ÷ 全体の1着率 を出目確率の1着に掛ける
+const SLIT_LV = [[-2, "大のぞく"], [-1, "のぞく"], [0, "並び"], [1, "凹む"], [2, "大凹む"]];
+// その形の1着率の比(6コース)。大きさまで分けた形が30レース以上あればそれを、なければのぞく・凹むだけの形を使う(どちらも m レース分だけ全体へ寄せる)
+function slitRatio(tab, lv) {
+  const d = tab.detail[lv.join(",")], sh = tab.shape[lv.map((x) => Math.sign(x)).join(",")];
+  const row = d && d[0] >= 30 ? d : sh;
+  if (!row) return { r: [1, 1, 1, 1, 1, 1], n: 0, detail: false };
+  return { r: tab.win.map((w, i) => (row[i + 1] + tab.m * w) / (row[0] + tab.m) / w), n: row[0], detail: row === d };
+}
+// 予報スリットと同じ想定ST(F持ちでないときのそのコースの平均ST。F持ちならF持ち中の実績、なければ+Fの遅れ)。6艇そろわなければ null
+function slitStOf(order, racers, model) {
+  const FD = model?.slit_fdelta || { 1: 0.018, 2: 0.061 };
+  const st = [1, 2, 3, 4, 5, 6].map((k) => {
+    const fs = racers[order[k]]?.fst;
+    if (!fs) return null;
+    const fc = fs.f || 0, d = fs.st?.[String(k)] || {};
+    if (fc && d[fc >= 2 ? "f2" : "f1"]?.[1] >= 5) return d[fc >= 2 ? "f2" : "f1"][0];
+    if (d.n?.[1] >= 3) return d.n[0] + (fc ? FD[Math.min(fc, 2)] : 0);
+    return fs.st_adj ?? null;
+  });
+  return st.some((x) => x == null) ? null : st;
+}
+// 自動の仮想スリット: 想定STの中央値との差 × b に、ばらつき sd を乗せて n 回、形を作って1着率の比を平均する(乱数は固定なので毎回同じ)
+function slitAuto(tab, st) {
+  if (!tab?.auto || !st) return null;
+  const { b, sd, n } = tab.auto;
+  const med = (a) => { const s = [...a].sort((x, y) => x - y); return (s[2] + s[3]) / 2; };
+  const m0 = med(st), mu = st.map((x) => (x - m0) * b);
+  let seed = 12345;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return (seed + 0.5) / 2147483648; };
+  const gauss = () => Math.sqrt(-2 * Math.log(rnd())) * Math.cos(2 * Math.PI * rnd());
+  const acc = [0, 0, 0, 0, 0, 0], cache = {};
+  for (let t = 0; t < n; t++) {
+    const s = mu.map((x) => x + gauss() * sd), m = med(s);
+    const lv = s.map((x) => { const d = x - m, a = Math.abs(d); return a < tab.near - 1e-9 ? 0 : (a < tab.half - 1e-9 ? 1 : 2) * Math.sign(d); });
+    const k = lv.join(","), r = (cache[k] ??= slitRatio(tab, lv).r);
+    r.forEach((x, i) => { acc[i] += x / n; });
+  }
+  return acc;
+}
+// 出目確率(コース順の t.c)の1着に、比を w 乗して掛ける
+function slitTri(tri, ratio, w) {
+  if (!ratio || !w) return tri;
+  const out = tri.map((t) => ({ ...t, p: t.p * Math.pow(ratio[t.c[0] - 1], w) }));
+  const s = out.reduce((x, y) => x + y.p, 0);
+  out.forEach((o) => { o.p /= s; });
+  return out.sort((x, y) => y.p - x.p);
+}
+// 出目確率にスリットを反映する。manual(画面で自分が予想した形 {on, lv, w})があればそれを、なければ自動の仮想スリット(重みは表の auto.w)
+function slitApply(tri, tab, order, racers, model, manual) {
+  if (!tab) return tri;
+  if (manual?.on) return slitTri(tri, slitRatio(tab, manual.lv).r, manual.w);
+  return slitTri(tri, slitAuto(tab, slitStOf(order, racers, model)), tab.auto?.w || 0);
+}
 // 予選最終日か: 翌日の番組に準優勝戦がある / 番組がまだなら月間日程で「4日以上の節の最終日の2日前」(過去の準優の前日と99%一致)
 async function isPrelimFinal(date, code) {
   const nf = await dayFile(addDay(date, 1)), nv = nf?.venues?.[code];
@@ -2759,7 +2814,9 @@ async function computeDeme(race, lean) {
   const adj = demeAdjust(demeQ(order, racers, vs.venues[vc].all, model), order, ents, racers, bi, model, race);
   // 勝負駆けの補正(荒れアラートは補正なしで作った境目なので lean=0 のときはかけない)
   const kc = lean === 0 || lean === "0" ? {} : kakeByCourse(await kakeConds(state.date, vc, race), order);
-  const tri = kakeTri(demeTri(adj.q, model, lean ?? leanOf()), kc).map((t) => ({ b: t.c.map((c) => order[c]), p: t.p }));
+  const slitTab = await cached("data/model/slit_table.json").catch(() => null);
+  const tri = slitApply(kakeTri(demeTri(adj.q, model, lean ?? leanOf()), kc), slitTab, order, racers, model, state.slits?.[`${state.date}_${vc}_${race.no}`])
+    .map((t) => ({ b: t.c.map((c) => order[c]), p: t.p }));
   const prob = {};  // 券種 -> {組番: 確率}
   const add = (bet, k, p) => { (prob[bet] = prob[bet] || {})[k] = (prob[bet][k] || 0) + p; };
   tri.forEach(({ b, p }) => {
@@ -2817,7 +2874,39 @@ async function drawDemeTab(v, race, keepPos) {
   if (state.dtab !== "deme") return;
   const kakeL = kakeLabels(kakeC);
   if (kakeL.length) adj.used.push("勝負駆け");
-  const triAll = kakeTri(demeTri(q, model, lean), kakeC);
+  const slitTab = await cached("data/model/slit_table.json").catch(() => null);
+  state.slits = state.slits || {};
+  const slitM = state.slits[key];
+  const triAll = slitApply(kakeTri(demeTri(q, model, lean), kakeC), slitTab, order, racers, model, slitM);
+  const slitSt = slitStOf(order, racers, model);
+  if (slitTab && (slitM?.on || slitSt)) adj.used.push(slitM?.on ? "スリット予想" : "仮想スリット");
+  // スリット予想のカード: 自動(想定STから) / 自分で各コースの段階を選ぶ
+  const slitCard = () => {
+    if (!slitTab) return "";
+    const pct = (x) => `${(x * 100).toFixed(1)}%`;
+    const lvName = (x) => SLIT_LV.find(([k]) => k === x)[1];
+    const shapeName = (lv) => {
+      const a = lv.map((x, i) => x < 0 ? `${i + 1}${x === -2 ? "大" : ""}` : "").filter(Boolean), d = lv.map((x, i) => x > 0 ? `${i + 1}${x === 2 ? "大" : ""}` : "").filter(Boolean);
+      return [a.length ? `${a.join("・")}のぞく` : "", d.length ? `${d.join("・")}凹む` : ""].filter(Boolean).join("、") || "全艇並び";
+    };
+    const on = !!slitM?.on, lv = slitM?.lv || [0, 0, 0, 0, 0, 0], w = slitM?.w ?? 0.5;
+    const auto = slitAuto(slitTab, slitSt);
+    const head = `<div class="pills"><button class="pill2 ${on ? "" : "on"}" data-slmode="auto">自動（想定STから）</button><button class="pill2 ${on ? "on" : ""}" data-slmode="manual">自分で予想する</button></div>`;
+    if (!on) {
+      return `<div class="card"><h2>スリット予想</h2>${head}
+        ${auto ? `<div class="meta">${[1, 2, 3, 4, 5, 6].map((c) => `<span>${c}コース ${bb(boatOf(c))} ×${auto[c - 1].toFixed(2)}</span>`).join("")}</div>` : `<div class="note">想定STがそろわないので、自動の仮想スリットは使っていません。</div>`}
+        <div class="note">各艇の想定ST（コース別の平均ST）から、本番のスリットの形を確率で出し、形ごとの過去の1着率で1着の確率を少しだけ（重み${slitTab.auto.w}）動かしています。×の数字はその比（1より大きいと1着が増える）。想定STは本番STとの相関が0.3ほどしかないので、動きは小さめです。「自分で予想する」で、各コースののぞく・凹むを選べます。</div></div>`;
+    }
+    const r = slitRatio(slitTab, lv);
+    const rows = [1, 2, 3, 4, 5, 6].map((c) => `<tr><td>${c}コース ${bb(boatOf(c))}</td><td><div class="pills">${SLIT_LV.map(([k, l]) => `<button class="pill2 ${lv[c - 1] === k ? "on" : ""}" data-slv="${c}:${k}">${l}</button>`).join("")}</div></td>
+      <td>${pct(slitTab.win[c - 1] * r.r[c - 1])}<br><small class="sub">全体 ${pct(slitTab.win[c - 1])}</small></td></tr>`).join("");
+    return `<div class="card"><h2>スリット予想</h2>${head}
+      <div class="meta"><span>形: <b>${esc(shapeName(lv))}</b></span><span>過去 ${r.n.toLocaleString()}レース${r.detail ? "" : (lv.some((x) => Math.abs(x) === 2) ? "（大きさまで分けた形が少ないので、のぞく・凹むだけの形で）" : "")}</span></div>
+      <div class="tbl"><table class="cmp"><thead><tr><th>コース</th><th>スタート</th><th>その形の1着率</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <div class="pills" style="margin-top:8px"><span class="sub">確信度</span>${[[0.5, "参考（重み0.5）"], [1, "強め（重み1.0）"]].map(([x, l]) => `<button class="pill2 ${w === x ? "on" : ""}" data-slw="${x}">${l}</button>`).join("")}</div>
+      <div class="note">のぞく・凹むは6艇のSTの真ん中との差で、並びは0.05秒未満、のぞく・凹むは半艇身（0.05〜0.10秒）、大は1艇身以上。形ごとの過去の1着率（2023/11〜・${slitTab.races.toLocaleString()}レース）÷全体の1着率を、出目確率の1着に掛けています（重み1.0でそのまま、0.5で半分）。過去データでは、本当の形がわかっていれば重み1.0が一番よく当たりました。予想に自信がないときは「参考」に。この予想は保存されず、集計用の予想にも入りません。</div>
+      <button class="pill2" id="resetSlit" style="margin-top:8px">全艇並びに戻す</button></div>`;
+  };
   // 逃げ率を締切前のオッズと比べる。オッズ40%未満なのに予想が8pt以上高いときは、実際はオッズとほぼ同じだった(過去445レースで予想42%・オッズ29%・実際29%)
   let nigeCard = "";
   try {
@@ -2927,6 +3016,7 @@ async function drawDemeTab(v, race, keepPos) {
       ${maeNote(race, order)}
       ${custom ? '<button class="pill2" id="resetOrder" style="margin-top:8px">' + (bi?.start?.length === 6 ? "展示進入" : "枠なり") + "に戻す</button>" : ""}
     </div>
+    ${slitCard()}
     ${featCard(model, adj)}
     <div class="card">
       <h2>予想の寄せ方</h2>
@@ -3040,6 +3130,15 @@ async function drawDemeTab(v, race, keepPos) {
   });
   const rc = $("resetCut");
   if (rc) rc.onclick = () => { delete state.cuts[key]; delete state.heads[key]; drawDemeTab(v, race, true); };
+  // スリット予想
+  const slitOf = () => (state.slits[key] ||= { on: false, lv: [0, 0, 0, 0, 0, 0], w: 0.5 });
+  $("view-race").querySelectorAll("[data-slmode]").forEach((b) => b.onclick = () => { slitOf().on = b.dataset.slmode === "manual"; drawDemeTab(v, race, true); });
+  $("view-race").querySelectorAll("[data-slv]").forEach((b) => b.onclick = () => {
+    const [c, x] = b.dataset.slv.split(":").map(Number); slitOf().lv[c - 1] = x; drawDemeTab(v, race, true);
+  });
+  $("view-race").querySelectorAll("[data-slw]").forEach((b) => b.onclick = () => { slitOf().w = Number(b.dataset.slw); drawDemeTab(v, race, true); });
+  const rsl = $("resetSlit");
+  if (rsl) rsl.onclick = () => { slitOf().lv = [0, 0, 0, 0, 0, 0]; drawDemeTab(v, race, true); };
   const rb = $("resetOrder");
   if (rb) rb.onclick = () => { delete state.orders[key]; state.pick = null; drawDemeTab(v, race, true); };
 }
