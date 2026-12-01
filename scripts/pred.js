@@ -137,7 +137,18 @@ function axisEv(tri, o3, h, p23) {   // p23: 艇ごとの2着率＋3着率(予�
   }
   if (!best) return null;
   const r4 = (v) => Math.round(v * 10000) / 10000;
-  return { axis: best.x, k: best.ks, ev: r4(best.ev), nige: r4(nige), p23: r4(p23[best.x] || 0), buy: nige >= 0.6 && (p23[best.x] || 0) >= 0.4 };
+  // 資金配分(予算2000円): 確率上位2点を厚張り、ほかの6点は当たれば約2000円戻る額(元返し)。厚張り2点は当たったときの払戻がそろうように
+  // 過去データ(最終オッズ)で 101.2%(前半105.6・後半97.5)。元返しだけで残りが200円未満なら買わない
+  const BUD = 2000, top = [...best.ks].sort((a, b) => (P[b] || 0) - (P[a] || 0)).slice(0, 2);
+  const amt = Object.fromEntries(best.ks.filter((k) => !top.includes(k)).map((k) => [k, Math.ceil(BUD / o3[k] / 100) * 100]));
+  const rest = BUD - Object.values(amt).reduce((a, v) => a + v, 0);
+  let heavy = null;
+  if (rest >= 200) {
+    const iv = top.map((k) => 1 / o3[k]), sv = iv.reduce((a, v) => a + v, 0);
+    top.forEach((k, i) => { amt[k] = Math.max(100, Math.floor(rest * iv[i] / sv / 100) * 100); });
+    heavy = best.ks.map((k) => [k, amt[k], o3[k]]);
+  }
+  return { axis: best.x, k: best.ks, ev: r4(best.ev), nige: r4(nige), p23: r4(p23[best.x] || 0), buy: nige >= 0.6 && (p23[best.x] || 0) >= 0.4, heavy };
 }
 
 // 2連単1位の目を頭・2着に固定した3連単。3着は確率の低い艇を切る
