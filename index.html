@@ -2274,8 +2274,11 @@ function slitKimAdj(pred, tab, manual) {
 // 出目確率にスリットを反映する。manual(画面で自分が予想した形 {on, lv, w})があればそれを、なければ自動の仮想スリット(重みは表の auto.w)
 // 自動のスリット予想: のぞき・凹みの注意(slitWarnOf)の各コース(1〜4)の のぞく・凹む確率から、1〜4コースの形(81通り)の確率を出し、
 // 形ごとの過去の1着率の比(slit_table.json の auto4、少ない形は全体へ30レース分寄せる)を平均して、重み SLIT_AUTO_W で1着に掛ける。
-// 検証(2025/11〜・9,255R): 重み0.5で予想の当たり方が一番良く、回収率は少し上がる(上位5点 82.3→82.6%、予想×オッズ1.6以上 67.7→70.4%)
+// 重みは予想の寄せ方ごとに、検証(2025/11〜・9,255R)で回収率と相性が良かったもの。本命寄り0.25(強くすると絞り込み・上位5点が下がる)、
+// 中間1(穴12点 +6pt)、穴寄り2(穴12点 +6pt・予想×オッズ1.3以上 +3pt)。予想の保存(pred.js)は寄せなしの出目なので穴寄りと同じ2
 const SLIT_AUTO_W = 0.5;
+const SLIT_AUTO_WS = { "1": 0.25, "0.5": 1, "0": 2 };
+const slitAutoW = (lean) => SLIT_AUTO_WS[String(Number(lean ?? 0.5))] ?? SLIT_AUTO_W;
 function slitAutoWarn(tab, warn) {
   const t = tab?.auto4;
   if (!t || !warn?.length) return null;
@@ -2292,11 +2295,11 @@ function slitAutoWarn(tab, warn) {
   }
   return acc;
 }
-function slitApply(tri, tab, order, racers, model, manual, warn) {
+function slitApply(tri, tab, order, racers, model, manual, warn, lean) {
   if (!tab) return tri;
   if (manual?.on) return slitTri(tri, slitRatio(tab, manual.lv).r, manual.w);
   const r = slitAutoWarn(tab, warn);
-  if (r) return slitTri(tri, r, SLIT_AUTO_W);
+  if (r) return slitTri(tri, r, slitAutoW(lean));
   return slitTri(tri, slitAuto(tab, slitStOf(order, racers, model)), tab.auto?.w || 0);
 }
 // 予選最終日か: 翌日の番組に準優勝戦がある / 番組がまだなら月間日程で「4日以上の節の最終日の2日前」(過去の準優の前日と99%一致)
@@ -3031,7 +3034,7 @@ async function computeDeme(race, lean) {
   const hk = `${state.date}_${vc}_${race.no}`, hu = state.human !== false;
   const slitH = hu ? state.slits?.[hk] : null;
   const slitW = slitWarnOf(await cached("data/model/slit_warn.json").catch(() => null), order, racers, ents, bi);
-  const tri = nobiTri(kimScenario(slitPairTri(slitApply(kakeTri(demeTri(eyeQ(adj.q, model, order, hu ? state.eyes?.[hk] : null), model, lean ?? leanOf()), kc), slitTab, order, racers, model, slitH, slitW), slitTab, slitH), kimTab, hu ? state.kims?.[hk] : null), kimTab, order, hu ? state.nobis?.[hk] : null)
+  const tri = nobiTri(kimScenario(slitPairTri(slitApply(kakeTri(demeTri(eyeQ(adj.q, model, order, hu ? state.eyes?.[hk] : null), model, lean ?? leanOf()), kc), slitTab, order, racers, model, slitH, slitW, lean ?? leanOf()), slitTab, slitH), kimTab, hu ? state.kims?.[hk] : null), kimTab, order, hu ? state.nobis?.[hk] : null)
     .map((t) => ({ b: t.c.map((c) => order[c]), p: t.p }));
   const prob = {};  // 券種 -> {組番: 確率}
   const add = (bet, k, p) => { (prob[bet] = prob[bet] || {})[k] = (prob[bet][k] || 0) + p; };
@@ -3106,7 +3109,7 @@ async function drawDemeTab(v, race, keepPos) {
   state.nobis = state.nobis || {};
   const nobi = state.nobis[key] || {}, nobiOn = Object.values(nobi).some((x) => x), nobiUse = human ? nobi : null;
   const slitWarn = slitWarnOf(await cached("data/model/slit_warn.json").catch(() => null), order, racers, ents, bi);
-  const triAll = nobiTri(kimScenario(slitPairTri(slitApply(kakeTri(demeTri(q, model, lean), kakeC), slitTab, order, racers, model, slitUse, slitWarn), slitTab, slitUse), kimTab, kimUse), kimTab, order, nobiUse);
+  const triAll = nobiTri(kimScenario(slitPairTri(slitApply(kakeTri(demeTri(q, model, lean), kakeC), slitTab, order, racers, model, slitUse, slitWarn, lean), slitTab, slitUse), kimTab, kimUse), kimTab, order, nobiUse);
   if (kimUse && kimTab) adj.used.push("決まり手補正");
   if (nobiOn && human) adj.used.push("伸び");
   const slitSt = slitStOf(order, racers, model);
@@ -3150,7 +3153,7 @@ async function drawDemeTab(v, race, keepPos) {
     };
     const on = !!slitM?.on, lv = slitM?.lv || [0, 0, 0, 0, 0, 0], w = slitM?.w ?? 0.5;
     const auto = slitAutoWarn(slitTab, slitWarn) || slitAuto(slitTab, slitSt);
-    const autoW = slitAutoWarn(slitTab, slitWarn) ? SLIT_AUTO_W : slitTab.auto.w;
+    const autoW = slitAutoWarn(slitTab, slitWarn) ? slitAutoW(lean) : slitTab.auto.w;
     const pc0 = (x) => `${Math.round(x * 100)}%`;
     const warnOf = (c) => {
       const w = slitWarn?.find((x) => x.k === c);
@@ -3174,7 +3177,7 @@ async function drawDemeTab(v, race, keepPos) {
         ${slitSt ? slitPic(order, slitSt, (c) => stTxt(slitSt[c - 1])) : ""}
         ${soroiBox}
         ${warnBox}
-        <div class="note">想定スリットの絵は、各艇の想定ST（数字）の差をそのまま並べたもの（一番早い艇をスリット線の手前に置いて、0.11秒＝約1艇身）。下の「のぞき・凹みの注意」と同じ判定で1〜4コースの のぞく・並び・凹む の確率を出し、その形ごとの過去の1着率で1着の確率を動かしています（重み${autoW}）。×の数字はその比（1より大きいと1着が増える）。注意が付いても実際に凹む・のぞくのは2〜3割なので、動きは小さめ。過去の検証では、重みを上げると回収率は少し上がるが予想の当たり方は落ちたので0.5にしています。「自分で予想する」で、各コースののぞく・凹むを選べます。</div>${warnNote}</div>`;
+        <div class="note">想定スリットの絵は、各艇の想定ST（数字）の差をそのまま並べたもの（一番早い艇をスリット線の手前に置いて、0.11秒＝約1艇身）。下の「のぞき・凹みの注意」と同じ判定で1〜4コースの のぞく・並び・凹む の確率を出し、その形ごとの過去の1着率で1着の確率を動かしています（重み${autoW}。予想の寄せ方ごとに、過去の検証で回収率と相性が良かった重み: 本命寄り0.25・中間1・穴寄り2）。×の数字はその比（1より大きいと1着が増える）。注意が付いても実際に凹む・のぞくのは2〜3割なので、動きは小さめ。重みを上げると予想の当たり方（1着の的中）は少し落ちます。「自分で予想する」で、各コースののぞく・凹むを選べます。</div>${warnNote}</div>`;
     }
     const r = slitRatio(slitTab, lv);
     const manualPic = slitPic(order, lv.map((x) => x * 0.06));
