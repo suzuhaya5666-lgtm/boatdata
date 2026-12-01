@@ -2950,6 +2950,24 @@ function kimPredict(km, model, Z, order, racers, cls3) {
   }
   return out;
 }
+// 予想決まり手を出目確率の1着率にそろえる: コースごとの合計(そのコースの決まり手＋「抜き・恵まれなど」のうちそのコースの分)が
+// 出目確率の1着率になるように掛け直す(どの決まり手で勝つかの割合はそのまま)。「抜き・恵まれなど」の1着コースの割合は過去の学習期間の値。
+// 検証(2025/11〜・10,242R): 対数尤度 −1.569→−1.537(前半・後半とも良くなる)、逃げ −0.631→−0.619
+const KIM_OTH_SC = [0.366, 0.174, 0.196, 0.127, 0.103, 0.035];
+function kimAlign(pred, tri) {
+  if (!pred || !tri?.length) return pred;
+  const w = [0, 0, 0, 0, 0, 0, 0];
+  tri.forEach((t) => { w[t.c[0]] += t.p; });
+  const oth = pred.find((r) => r.k === 0)?.p || 0;
+  const f = [0];
+  for (let c = 1; c <= 6; c++) {
+    const tot = pred.filter((r) => r.k === c).reduce((a, r) => a + r.p, 0) + oth * KIM_OTH_SC[c - 1];
+    f.push(tot > 0 ? w[c] / tot : 1);
+  }
+  const out = pred.map((r) => ({ ...r, p: r.k >= 1 ? r.p * f[r.k] : oth * KIM_OTH_SC.reduce((a, sc, i) => a + sc * f[i + 1], 0) }));
+  const sm = out.reduce((a, r) => a + r.p, 0);
+  return out.map((r) => ({ ...r, p: r.p / sm }));
+}
 function kimCardHtml(pred, vname) {
   if (!pred) return "";
   const rows = pred.filter((r) => r.avg >= 0.015 || r.p >= 0.03).map((r) => {
@@ -2960,7 +2978,7 @@ function kimCardHtml(pred, vname) {
   }).join("");
   return `<div class="card"><h2>予想決まり手</h2>
     <div class="tbl"><table class="cmp"><thead><tr><th>決まり手</th><th>${esc(vname)}の平均</th><th>このレース</th><th>差</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <div class="note">場の平均の決まり手に、各艇の展示タイム・平均ST・決まり手率（3年分）${["06", "07", "08", "11", "12", "13", "15", "18", "19", "24"].includes(state.venue) ? "・オリジナル展示" : ""}の差を足して予想しています。平均の1.3倍以上は赤、0.75倍以下は青。検証では、平均だけより決まり手がはっきり当たるようになりました（出目確率そのものには入れていません）。</div></div>`;
+    <div class="note">場の平均の決まり手に、各艇の展示タイム・平均ST・決まり手率（3年分）${["06", "07", "08", "11", "12", "13", "15", "18", "19", "24"].includes(state.venue) ? "・オリジナル展示" : ""}の差を足して予想しています。平均の1.3倍以上は赤、0.75倍以下は青。検証では、平均だけより決まり手がはっきり当たるようになりました（出目確率そのものには入れていません）。各コースの合計は出目確率の1着率（補正込み）にそろえていて、逃げ＋そのコースの「抜き・恵まれなど」の分＝1着率です。</div></div>`;
 }
 // ふだん使う材料の組み合わせ(予報スリットなど、選んだときだけ使う材料を除く)。古い重みファイルは全部
 function defaultMask(model) {
@@ -3141,7 +3159,7 @@ async function drawDemeTab(v, race, keepPos) {
       if (lv > 0) { const w = NOBI_MIX * lv; out = out.map((r) => ({ ...r, p: (1 - w) * r.p + (r.k === c && r.t === kt ? w : 0) })); }
       else { const f = Math.pow(NOBI_DOWN, -lv); out = out.map((r) => ({ ...r, p: r.k === c && r.t === kt ? r.p * f : r.p })); const sm = out.reduce((a, r) => a + r.p, 0); out = out.map((r) => ({ ...r, p: r.p / sm })); }
     }
-    return out;
+    return kimAlign(out, triAll);   // コースごとの合計を出目確率の1着率(補正込み)にそろえる
   })();
   // スリット予想のカード: 自動(想定STから) / 自分で各コースの段階を選ぶ
   const slitCard = () => {
