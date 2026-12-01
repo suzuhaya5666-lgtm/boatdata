@@ -1156,6 +1156,8 @@ const BET_STRATS = [
   ["f2ex", "2連複期待値", "2連複・本命寄りの確率上位3つで期待値が一番高い目(1.3以上の時だけ)"],
   ["f2x", "2連複1.5 切替", "2連複・確率上位3つで期待値1.5以上(最大2点・1点1000円)。2連単2点の方が合成オッズが高ければ切替"],
   ["f2x_m", "2連複1.5 切替(中間)", "2連複1.5切替と同じ買い方を中間(標準)の出目確率で。過去データで一番良かった形"],
+  ["f2x_c", "2連複1.5 切替(スリット自信 高)", "2連複1.5切替を、想定スリットの自信度が高い(上位2割)レースだけ。過去データ171.5%・2026/12/1から"],
+  ["f2x_m_c", "2連複1.5 切替(中間・スリット自信 高)", "2連複1.5切替(中間)を、想定スリットの自信度が高い(上位2割)レースだけ。過去データ175.1%・2026/12/1から"],
   ["f3x", "3連複1.5 切替", "3連複・確率上位5つで期待値1.5以上(1点1000円・びわこ住之江除く)。3連単ボックス/頭切り4点と期待値で比べて切替"],
   ["ex_sw", "2連単期待値 流し切替", "3連単4点流しの合成オッズの方が高ければ3連単に切替(1レース1000円)"],
   ["ana", "穴", "展示後の穴(最大5点)"], ["ana12", "穴12点", "穴12点・期待値が最大の形"],
@@ -1186,6 +1188,7 @@ function betsOf(pre, post, live) {
     const f2 = (post.f2ex || [])[0]; if (f2) put("f2ex", [[f2.k, 100, f2.o ?? null]]);
     for (const nm of ["bl2", "bl10"]) if (post[nm]?.buy) put(nm, post[nm].buy);
     for (const nm of ["f2x", "f2x_m", "f3x"]) put(nm, (post[nm] || []).flatMap((z) => z.buy || []));
+    if (post.slitConf != null && post.slitConf >= SLIT_CONF_HI) for (const nm of ["f2x", "f2x_m"]) put(`${nm}_c`, (post[nm] || []).flatMap((z) => z.buy || []));
     const ex = (post.ex || [])[0];
     if (ex) {
       put("ex", [[ex.k, 100, ex.o ?? null]]);
@@ -2296,6 +2299,15 @@ function slitAutoWarn(tab, warn) {
   }
   return acc;
 }
+// 想定スリットの自信度: 1〜4コースで一番ありそうな形の確率(各コースの のぞく・並び・凹む のうち一番高いものの積)。
+// 検証(2025/11〜・9,255R): 低い2割(0.33以下)で形が当たる32%、高い2割(0.417以上)で48%。高い2割では2連複1.5切替が 145.8→171.5%(前半175・後半169)
+const SLIT_CONF_HI = 0.4174, SLIT_CONF_LO = 0.3298;
+function slitConfOf(warn) {
+  if (!warn?.length) return null;
+  let c = 1;
+  for (const k of [1, 2, 3, 4]) { const w = warn.find((x) => x.k === k); const u = w?.up ?? 0, d = w?.down ?? 0; c *= Math.max(u, d, 1 - u - d); }
+  return c;
+}
 function slitApply(tri, tab, order, racers, model, manual, warn, lean) {
   if (!tab) return tri;
   if (manual?.on) return slitTri(tri, slitRatio(tab, manual.lv).r, manual.w);
@@ -3183,6 +3195,8 @@ async function drawDemeTab(v, race, keepPos) {
       return b.join(" ");
     };
     const warnList = [1, 2, 3, 4].map((c) => [c, warnOf(c)]).filter(([, h]) => h);
+    const cf = slitConfOf(slitWarn);
+    const confBox = cf == null ? "" : `<div class="meta" style="margin-top:6px"><span>想定スリットの自信度 <span class="arebadge ${cf >= SLIT_CONF_HI ? "l0" : cf <= SLIT_CONF_LO ? "l2" : "l1"}">${cf >= SLIT_CONF_HI ? "高" : cf <= SLIT_CONF_LO ? "低" : "中"}</span></span><span>一番ありそうな形の確率 ${Math.round(cf * 100)}%（過去は高で48%・低で32%が実際にその形）</span></div>`;
     const so = slitSoroi;
     const soroiBox = so ? `<div class="meta" style="margin-top:6px"><span>スリットの揃いやすさ <span class="arebadge ${so.label === "揃いやすい" ? "l0" : so.label === "崩れやすい" ? "l2" : "l1"}">${so.label}</span></span><span>全艇並び ${Math.round(so.p6 * 100)}%（普段23%）・1〜4コース並び ${Math.round(so.p4 * 100)}%（普段40%）</span></div>
       <div class="sub" style="font-size:12px">${so.good.length ? `揃う材料: ${so.good.map(esc).join("、")}` : ""}${so.good.length && so.bad.length ? " ／ " : ""}${so.bad.length ? `崩れる材料: ${so.bad.map(esc).join("、")}` : ""}${!so.good.length && !so.bad.length ? "目立つ材料なし" : ""}</div>` : "";
@@ -3194,6 +3208,7 @@ async function drawDemeTab(v, race, keepPos) {
       return `<div class="card"><h2>スリット予想</h2>${head}
         ${auto ? `<div class="meta">${[1, 2, 3, 4, 5, 6].map((c) => `<span>${c}コース ${bb(boatOf(c))} ×${auto[c - 1].toFixed(2)}</span>`).join("")}</div>` : `<div class="note">想定STがそろわないので、自動の仮想スリットは使っていません。</div>`}
         ${slitSt ? slitPic(order, slitSt, (c) => stTxt(slitSt[c - 1])) : ""}
+        ${confBox}
         ${soroiBox}
         ${warnBox}
         <div class="note">想定スリットの絵は、各艇の想定ST（数字）の差をそのまま並べたもの（一番早い艇をスリット線の手前に置いて、0.11秒＝約1艇身）。下の「のぞき・凹みの注意」と同じ判定で1〜4コースの のぞく・並び・凹む の確率を出し、その形ごとの過去の1着率で1着の確率を動かしています（重み${autoW}。予想の寄せ方ごとに、過去の検証で回収率と相性が良かった重み: 本命寄り0.25・中間1・穴寄り2）。×の数字はその比（1より大きいと1着が増える）。注意が付いても実際に凹む・のぞくのは2〜3割なので、動きは小さめ。重みを上げると予想の当たり方（1着の的中）は少し落ちます。「自分で予想する」で、各コースののぞく・凹むを選べます。</div>${warnNote}</div>`;

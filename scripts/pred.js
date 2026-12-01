@@ -26,7 +26,7 @@ const NAMES = ["ZERO", "CLS_NUM", "demeQ", "demeAdjust", "featGroups", "defaultM
   "PTS_TBL", "ptsKind", "wCmp", "addDay", "dayPath", "isPrelimDay", "prelimRaces", "raceOutcome", "seriesPoints", "borderOthers", "statusText",
   "KAKE_ADJ", "kakeRules", "kakeTri", "kakeLabels", "kakeByCourse", "isPrelimFinal", "kakeConds",
   // 自動の仮想スリット(画面の出目確率と同じ)
-  "SLIT_LV", "slitRatio", "slitStOf", "slitAuto", "slitTri", "SLIT_WARN_X", "SLIT_GAP_K", "slitWarnOf", "SLIT_AUTO_W", "SLIT_AUTO_WS", "slitAutoW", "slitAutoWarn", "slitApply"];
+  "SLIT_LV", "slitRatio", "slitStOf", "slitAuto", "slitTri", "SLIT_WARN_X", "SLIT_GAP_K", "slitWarnOf", "SLIT_AUTO_W", "SLIT_AUTO_WS", "slitAutoW", "slitAutoWarn", "SLIT_CONF_HI", "slitConfOf", "slitApply"];
 const src = NAMES.map(pick).join("\n");
 var state = {};
 eval(src.replace(/^const /gm, "var "));
@@ -233,7 +233,8 @@ function predictAll(code, race, bi, od, kake) {
   const get = (w) => (at[w] ||= predict(code, race, bi, od, kake, w));
   const f2 = get(SLIT_STRAT_W.f2), b1 = get(SLIT_STRAT_W.bl10), a2 = get(SLIT_STRAT_W.ana), a3 = get(SLIT_STRAT_W.ana12x);
   return { ...base, f2ex: f2.f2ex, f2x: f2.f2x, bl10: b1.bl10, ana: a2.ana, ana12: a2.ana12, ana12x: a3.ana12x,
-    slitW: SLIT_CUR.r ? SLIT_STRAT_W : null };   // null = 注意の材料がそろわず、スリットを使っていない
+    slitW: SLIT_CUR.r ? SLIT_STRAT_W : null,
+    slitConf: SLIT_CUR.conf != null ? +SLIT_CUR.conf.toFixed(4) : null };   // 想定スリットの自信度(一番ありそうな形の確率)   // null = 注意の材料がそろわず、スリットを使っていない
 }
 function predict(code, race, bi, od, kake, sw = 0) {
   const racers = Object.fromEntries(race.entries.map((e) => [e.boat, J(`data/stats/racers/${e.regno}.json`)]));
@@ -243,8 +244,8 @@ function predict(code, race, bi, od, kake, sw = 0) {
   const adj = demeAdjust(demeQ(order, racers, vs.venues[code].all, model), order, ents, racers, bi, model, { ...race, _v: code });
   const kc = kakeByCourse(kake, order);   // 勝負駆けの補正(画面の出目確率と同じ)
   // 自動のスリット予想(のぞき・凹みの注意から作る1〜4コースの形)。重み sw は買い方ごと(predictAll)
-  const slitTab = J("data/model/slit_table.json"), slitR = slitAutoWarn(slitTab, slitWarnOf(J("data/model/slit_warn.json"), order, racers, ents, bi));
-  SLIT_CUR = { r: slitR, w: sw };
+  const slitTab = J("data/model/slit_table.json"), slitWn = slitWarnOf(J("data/model/slit_warn.json"), order, racers, ents, bi), slitR = slitAutoWarn(slitTab, slitWn);
+  SLIT_CUR = { r: slitR, w: sw, conf: slitConfOf(slitWn) };
   const tri = slitCur(kakeTri(demeTri(adj.q), kc)).map((t) => ({ k: t.c.map((c) => order[c]).join("-"), p: t.p }));
   const ex = {}; tri.forEach((t) => { const k = t.k.split("-").slice(0, 2).join("-"); ex[k] = (ex[k] || 0) + t.p; });
   const exs = Object.entries(ex).sort((a, b) => b[1] - a[1]);
