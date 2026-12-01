@@ -151,6 +151,40 @@ function axisEv(tri, o3, h, p23) {   // p23: 艇ごとの2着率＋3着率(予�
   return { axis: best.x, k: best.ks, ev: r4(best.ev), nige: r4(nige), p23: r4(p23[best.x] || 0), buy: nige >= 0.6 && (p23[best.x] || 0) >= 0.4, heavy };
 }
 
+// オッズの売れ方で絞る軸買い(2026/12/1から実績で追う。過去データは最終オッズで判定):
+//   人気の1着率 = 3連単オッズの逆数を合計1にそろえて頭ごとに足したもの。予想の1着率は adj.q のまま
+//   axev_ua: 一般〜G2・1コースA級・1コースの頭が予想より5pt以上売れていない → 期待値軸(2・3着率40%以上だけ、逃げ率の条件なし) 8点。過去 133.3%(253R、前半120・後半145)
+//   axr_b:   一般〜G2・1コースB級・1コースの頭が予想より5pt以上売れていない・A級(2〜6コース)の頭が予想より5pt以上売れすぎ
+//            → 2・3着率1位の艇を軸に 1-軸-他・1-他-軸、確率の低い目から合計10%分を切る。過去 99.0%(736R、前半113・後半87)
+function axisMarket(tri, o3, order, q, ents, grade, p23) {
+  if (!grade || grade === "SG" || grade === "G1") return null;
+  const h = String(order[1]), mk = {};
+  let s = 0;
+  for (const [k, o] of Object.entries(o3)) if (o > 0) { const b = k.split("-")[0]; mk[b] = (mk[b] || 0) + 1 / o; s += 1 / o; }
+  if (!s) return null;
+  for (const b in mk) mk[b] /= s;
+  const md = (c) => q[c]?.[0] || 0, cls = (c) => String(ents[order[c]]?.class || "");
+  const under = md(1) - (mk[h] || 0);
+  let over = -1;
+  for (let c = 2; c <= 6; c++) if (cls(c).startsWith("A")) over = Math.max(over, (mk[String(order[c])] || 0) - md(c));
+  const r4 = (v) => Math.round(v * 10000) / 10000;
+  const out = { under: r4(under), over: r4(over), c1: cls(1) };
+  // axev_ua
+  const ev = axisEv(tri, o3, h, p23);
+  if (ev) out.ua = { axis: ev.axis, k: ev.k, buy: cls(1).startsWith("A") && under >= 0.05 && ev.p23 >= 0.4 };
+  // axr_b
+  const B = ["1", "2", "3", "4", "5", "6"].filter((x) => x !== h);
+  const x = B.reduce((a, b) => ((p23[b] || 0) > (p23[a] || 0) ? b : a), B[0]);
+  const P = Object.fromEntries(tri.map((t) => [t.k, t.p]));
+  let ks = B.filter((y) => y !== x).flatMap((y) => [`${h}-${x}-${y}`, `${h}-${y}-${x}`]);
+  const tot = ks.reduce((a, k) => a + (P[k] || 0), 0);
+  let cum = 0;
+  const cut = new Set([...ks].sort((a, b) => (P[a] || 0) - (P[b] || 0)).filter((k) => (cum += (P[k] || 0) / tot) <= 0.1));
+  ks = ks.filter((k) => !cut.has(k));
+  out.rb = { axis: x, k: ks, buy: cls(1).startsWith("B") && under >= 0.05 && over >= 0.05 && ks.every((k) => o3[k] > 0) };
+  return out;
+}
+
 // 2連単1位の目を頭・2着に固定した3連単。3着は確率の低い艇を切る
 //   cut1: 1艇切(3点) / cut10・cut15・cut20: 3着になる確率の合計がその%を超えない所まで下から削る
 //   o2: その2連単のオッズ。syn: 各買い目の3連単の合成オッズ(オッズがある時だけ)。
@@ -308,6 +342,7 @@ function predict(code, race, bi, od, kake, sw = 0) {
     ana12: hasOdds ? ana12(tri, o3) : null,
     ana12x: hasOdds ? ana12x(tri, o3, win[String(order[1])] || 0, code) : null,
     axev: hasOdds ? axisEv(tri, o3, String(order[1]), Object.fromEntries([1, 2, 3, 4, 5, 6].map((c) => [String(order[c]), (adj.q[c]?.[1] || 0) + (adj.q[c]?.[2] || 0)]))) : null,
+    axmk: hasOdds ? axisMarket(tri, o3, order, adj.q, ents, state.day?.venues?.[code]?.grade, Object.fromEntries([1, 2, 3, 4, 5, 6].map((c) => [String(order[c]), (adj.q[c]?.[1] || 0) + (adj.q[c]?.[2] || 0)]))) : null,
     ex3: ex3(tri, exs, o3, o2),
     ...(blendBets(tri, o3, o2) || {}),
     // 2連複(本命寄りの出目確率): 確率上位3つと、その中で期待値が一番高い目(1.3以上なら買い)
