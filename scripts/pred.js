@@ -189,7 +189,7 @@ const permsOf = (bs) => bs.length === 2 ? [[bs[0], bs[1]], [bs[1], bs[0]]]
 //  f3x : 3連複 確率上位5つで期待値1.5以上(全部、びわこ・住之江は買わない)。3連複 / 3連単ボックス6点 / 1着率が一番低い艇の頭を切った4点 を期待値で比べて一番高い形
 function f2of(adj, order, od, code, lean = 1) {
   const of2 = od?.["2f"] || {}, of3 = od?.["3f"] || {}, o2 = od?.["2t"] || {}, o3 = od?.["3t"] || {};
-  const tri = demeTri(adj.q, model, lean).map((t) => ({ b: t.c.map((c) => order[c]), p: t.p }));
+  const tri = slitCur(demeTri(adj.q, model, lean)).map((t) => ({ b: t.c.map((c) => order[c]), p: t.p }));
   const P3 = {}, pf = {}, pf3 = {}, win = {};
   for (const t of tri) {
     P3[t.b.join("-")] = t.p; win[t.b[0]] = (win[t.b[0]] || 0) + t.p;
@@ -222,15 +222,30 @@ function f2of(adj, order, od, code, lean = 1) {
   return { f2: top, f2ex: ok2 && best && best.ev >= 1.3 ? [best] : null, f2x: f2x?.length ? f2x : null, f3x: f3x?.length ? f3x : null, p3h: packP(P3) };
 }
 
-function predict(code, race, bi, od, kake) {
+// 自動のスリット予想の重みは買い方ごと(2025/11〜・9,255R・最終オッズで重み0〜5を比べ、前半・後半の悪い方が一番良く、重み0より2pt以上良いもの)。
+//   2連複期待値・2連複1.5切替 0.5、混ぜた確率 1位固定10% 1、穴・穴12点 2、穴12点 絞り込み 3、ほかは0(使わない)
+const SLIT_STRAT_W = { f2: 0.5, bl10: 1, ana: 2, ana12x: 3 };
+let SLIT_CUR = { r: null, w: 0 };
+const slitCur = (tri) => (SLIT_CUR.r && SLIT_CUR.w ? slitTri(tri, SLIT_CUR.r, SLIT_CUR.w) : tri);
+function predictAll(code, race, bi, od, kake) {
+  const base = predict(code, race, bi, od, kake, 0);
+  const at = {};
+  const get = (w) => (at[w] ||= predict(code, race, bi, od, kake, w));
+  const f2 = get(SLIT_STRAT_W.f2), b1 = get(SLIT_STRAT_W.bl10), a2 = get(SLIT_STRAT_W.ana), a3 = get(SLIT_STRAT_W.ana12x);
+  return { ...base, f2ex: f2.f2ex, f2x: f2.f2x, bl10: b1.bl10, ana: a2.ana, ana12: a2.ana12, ana12x: a3.ana12x,
+    slitW: SLIT_CUR.r ? SLIT_STRAT_W : null };   // null = 注意の材料がそろわず、スリットを使っていない
+}
+function predict(code, race, bi, od, kake, sw = 0) {
   const racers = Object.fromEntries(race.entries.map((e) => [e.boat, J(`data/stats/racers/${e.regno}.json`)]));
   const ents = Object.fromEntries(race.entries.map((e) => [e.boat, e]));
   let order = [0, 1, 2, 3, 4, 5, 6];
   if (bi?.start?.length === 6) order = [0, ...bi.start.map((s) => s.boat)];
   const adj = demeAdjust(demeQ(order, racers, vs.venues[code].all, model), order, ents, racers, bi, model, { ...race, _v: code });
   const kc = kakeByCourse(kake, order);   // 勝負駆けの補正(画面の出目確率と同じ)
-  const slitW = slitWarnOf(J("data/model/slit_warn.json"), order, racers, ents, bi);   // 自動のスリット予想(画面の出目確率と同じ)
-  const tri = slitApply(kakeTri(demeTri(adj.q), kc), J("data/model/slit_table.json"), order, racers, model, null, slitW, 0).map((t) => ({ k: t.c.map((c) => order[c]).join("-"), p: t.p }));
+  // 自動のスリット予想(のぞき・凹みの注意から作る1〜4コースの形)。重み sw は買い方ごと(predictAll)
+  const slitTab = J("data/model/slit_table.json"), slitR = slitAutoWarn(slitTab, slitWarnOf(J("data/model/slit_warn.json"), order, racers, ents, bi));
+  SLIT_CUR = { r: slitR, w: sw };
+  const tri = slitCur(kakeTri(demeTri(adj.q), kc)).map((t) => ({ k: t.c.map((c) => order[c]).join("-"), p: t.p }));
   const ex = {}; tri.forEach((t) => { const k = t.k.split("-").slice(0, 2).join("-"); ex[k] = (ex[k] || 0) + t.p; });
   const exs = Object.entries(ex).sort((a, b) => b[1] - a[1]);
   const o3 = od?.["3t"] || {}, o2 = od?.["2t"] || {};
@@ -285,11 +300,11 @@ for (const code of codes) {
     const sm = J("data/model/series.json")?.[code], sr = J(`data/series/${day}/${code}.json`);
     const withS = (b) => (sr?.racers ? { ...(b || {}), series: sr, seriesModel: sm } : b);
     const kake = !slot.pre || !closed ? await kakeConds(date, code, race) : {};
-    if (!slot.pre) { slot.pre = predict(code, race, withS(null), null, kake); changed = true; }
+    if (!slot.pre) { slot.pre = predictAll(code, race, withS(null), null, kake); changed = true; }
     if (!closed || !slot.post) {
       const bi = J(`data/before/${day}/${code}_${no}.json`);
       if (bi?.start?.length === 6 && !closed) {
-        slot.post = predict(code, race, withS(bi), J(`data/live/${day}/${code}_${no}.json`), kake);
+        slot.post = predictAll(code, race, withS(bi), J(`data/live/${day}/${code}_${no}.json`), kake);
         changed = true;
       }
     }
