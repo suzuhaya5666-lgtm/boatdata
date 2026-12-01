@@ -113,6 +113,15 @@
   .lane .pl { font-size: 13px; color: var(--sub); text-align: center; }
   .lane .pl.p1 { color: var(--hit); font-weight: 800; font-size: 15px; }
   .k1 { background: #f1f3f5; color: #000; } .k2 { background: #111; color: #fff; } .k3 { background: #e03131; color: #fff; }
+  .slitpic { margin: 8px 0; border: 1px solid #dee2e6; border-radius: 8px; overflow: hidden; }
+  .slitpic .sp-row { display: flex; height: 36px; }
+  .slitpic .sp-lab { width: 40px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 15px; flex: none; }
+  .slitpic .sp-track { position: relative; flex: 1; background: radial-gradient(ellipse at 20% 30%, rgba(255,255,255,.55), transparent 40%), radial-gradient(ellipse at 70% 80%, rgba(255,255,255,.45), transparent 45%), linear-gradient(180deg, #d0e6fb, #c3ddf7); }
+  .slitpic .sp-line { position: absolute; top: 0; bottom: 0; left: 88%; width: 5px; background: #e8453c; }
+  .slitpic .sp-boat { position: absolute; top: 6px; height: 24px; width: 52px; transform: translateX(-100%); }
+  .slitpic .sp-st { position: absolute; top: 10px; font-size: 11px; color: #495057; transform: translateX(-100%); white-space: nowrap; }
+  .slitpic .sp-head { display: flex; font-size: 12px; color: #868e96; background: #f8f9fa; }
+  .slitpic .sp-head span:first-child { width: 40px; text-align: center; flex: none; } .slitpic .sp-head span:last-child { flex: 1; text-align: center; }
   .k4 { background: #1971c2; color: #fff; } .k5 { background: #ffe03d; color: #000; } .k6 { background: #0ca678; color: #fff; }
   .cls { display: inline-block; font-size: 13px; font-weight: 800; padding: 2px 6px; border-radius: 4px; color: #fff; min-width: 2.4em; text-align: center; }
   .cls.A1 { background: #e8590c; } .cls.A2 { background: #f59f00; } .cls.B1 { background: #1c7ed6; } .cls.B2 { background: #868e96; }
@@ -2147,6 +2156,18 @@ function nobiTri(tri, tab, order, nobi) {
   }
   return out;
 }
+// スリットの絵: 各コースのSTのずれ(秒、大きいほど遅い)を、一番早い艇をスリット線の少し手前に置いて描く。1艇身(0.11秒)≒艇の長さ
+const SP_COL = { 1: ["#f1f3f5", "#000", "#adb5bd"], 2: ["#222", "#fff", "#000"], 3: ["#e03131", "#fff", "#a61e1e"], 4: ["#1971c2", "#fff", "#0b4a85"], 5: ["#ffe03d", "#000", "#c9a800"], 6: ["#0ca678", "#fff", "#086e50"] };
+function slitPic(order, off, label) {
+  if (!off) return "";
+  const mn = Math.min(...off);
+  const boat = (b) => { const [f, t, s] = SP_COL[b]; return `<svg class="sp-boat" viewBox="0 0 52 24"><path d="M2 3 H34 Q48 5 51 12 Q48 19 34 21 H2 Z" fill="${f}" stroke="${s}" stroke-width="1.2"/><rect x="0" y="7" width="4" height="10" fill="#222"/><text x="33" y="17" text-anchor="middle" font-size="13" font-weight="700" fill="${t}">${b}</text></svg>`; };
+  const rows = [1, 2, 3, 4, 5, 6].map((c) => {
+    const b = order[c], x = Math.max(24, 87 - (off[c - 1] - mn) / 0.11 * 18);
+    return `<div class="sp-row"><div class="sp-lab k${b}">${c}</div><div class="sp-track"><div class="sp-line"></div><div style="position:absolute;left:${x}%;top:0">${boat(b)}</div>${label ? `<div class="sp-st" style="left:calc(${x}% - 56px)">${label(c)}</div>` : ""}</div></div>`;
+  }).join("");
+  return `<div class="slitpic"><div class="sp-head"><span>コース</span><span>スリット</span></div>${rows}</div>`;
+}
 // のぞき・凹みの注意(1〜4コース): 全艇並びをベースに、のぞく・凹むが普段の2倍以上ありそうな艇に印を付ける。
 // 係数は data/model/slit_warn.json(過去データのロジスティック回帰)。材料: 平均ST・隣との平均ST差・展示ST・全国勝率(どれもレース内の平均との差÷全体のばらつき)、F持ち、
 // スタートのばらつき(直近60走のSTの標準偏差)、出遅れ率(直近60走でSTの中央値から0.11秒以上遅れた割合)
@@ -3077,20 +3098,24 @@ async function drawDemeTab(v, race, keepPos) {
       return b.join(" ");
     };
     const warnList = [1, 2, 3, 4].map((c) => [c, warnOf(c)]).filter(([, h]) => h);
+    const stTxt = (x) => x.toFixed(2).replace(/^0/, "");
     const warnBox = slitWarn ? `<div class="meta" style="margin-top:6px"><span class="sub">のぞき・凹みの注意（1〜4コース）</span>${warnList.length ? warnList.map(([c, h]) => `<span>${c}コース ${bb(boatOf(c))} ${h}</span>`).join("") : "<span>目立つ艇なし</span>"}</div>` : "";
     const warnNote = slitWarn ? `<div class="note">注意は、全艇並びを基本に、のぞく・凹むが普段の2倍以上ありそうな艇（％はその確率。普段は凹む9〜13%・のぞく9%、1コースののぞくは18%）。材料はコース別でない平均ST・隣との平均STの差・展示ST・全国勝率・F持ち・スタートのばらつき・出遅れ率（直近60走でSTの真ん中から0.11秒以上遅れた割合）。過去の検証では、印が付いたレースの実際の凹み・のぞきは2〜3割で、並びのことの方が多いので、展示やスタート練習で最後は判断を。</div>` : "";
     const head = `<div class="pills"><button class="pill2 ${on ? "" : "on"}" data-slmode="auto">自動（想定STから）</button><button class="pill2 ${on ? "on" : ""}" data-slmode="manual">自分で予想する</button></div>`;
     if (!on) {
       return `<div class="card"><h2>スリット予想</h2>${head}
         ${auto ? `<div class="meta">${[1, 2, 3, 4, 5, 6].map((c) => `<span>${c}コース ${bb(boatOf(c))} ×${auto[c - 1].toFixed(2)}</span>`).join("")}</div>` : `<div class="note">想定STがそろわないので、自動の仮想スリットは使っていません。</div>`}
+        ${slitSt ? slitPic(order, slitSt, (c) => stTxt(slitSt[c - 1])) : ""}
         ${warnBox}
-        <div class="note">各艇の想定ST（コース別の平均ST）から、本番のスリットの形を確率で出し、形ごとの過去の1着率で1着の確率を少しだけ（重み${slitTab.auto.w}）動かしています。×の数字はその比（1より大きいと1着が増える）。想定STは本番STとの相関が0.3ほどしかないので、動きは小さめです。「自分で予想する」で、各コースののぞく・凹むを選べます。</div>${warnNote}</div>`;
+        <div class="note">想定スリットの絵は、各艇の想定ST（数字）の差をそのまま並べたもの（一番早い艇をスリット線の手前に置いて、0.11秒＝約1艇身）。各艇の想定ST（コース別の平均ST）から、本番のスリットの形を確率で出し、形ごとの過去の1着率で1着の確率を少しだけ（重み${slitTab.auto.w}）動かしています。×の数字はその比（1より大きいと1着が増える）。想定STは本番STとの相関が0.3ほどしかないので、動きは小さめです。「自分で予想する」で、各コースののぞく・凹むを選べます。</div>${warnNote}</div>`;
     }
     const r = slitRatio(slitTab, lv);
+    const manualPic = slitPic(order, lv.map((x) => x * 0.06));
     const rows = [1, 2, 3, 4, 5, 6].map((c) => `<tr><td>${c}コース ${bb(boatOf(c))}${warnOf(c) ? `<br>${warnOf(c)}` : ""}</td><td><div class="pills">${SLIT_LV.map(([k, l]) => `<button class="pill2 ${lv[c - 1] === k ? "on" : ""}" data-slv="${c}:${k}">${l}</button>`).join("")}</div></td>
       <td>${pct(slitTab.win[c - 1] * r.r[c - 1])}<br><small class="sub">全体 ${pct(slitTab.win[c - 1])}</small></td></tr>`).join("");
     return `<div class="card"><h2>スリット予想</h2>${head}
       <div class="meta"><span>形: <b>${esc(shapeName(lv))}</b></span><span>過去 ${r.n.toLocaleString()}レース${r.detail ? "" : (lv.some((x) => Math.abs(x) === 2) ? "（大きさまで分けた形が少ないので、のぞく・凹むだけの形で）" : "")}</span></div>
+      ${manualPic}
       <div class="tbl"><table class="cmp"><thead><tr><th>コース</th><th>スタート</th><th>その形の1着率</th></tr></thead><tbody>${rows}</tbody></table></div>
       <div class="pills" style="margin-top:8px"><span class="sub">確信度</span>${[[0.5, "参考（重み0.5）"], [1, "強め（重み1.0）"]].map(([x, l]) => `<button class="pill2 ${w === x ? "on" : ""}" data-slw="${x}">${l}</button>`).join("")}</div>
       <div class="note">のぞく・凹むは6艇のSTの真ん中との差で、並びは0.05秒未満、のぞく・凹むは半艇身（0.05〜0.10秒）、大は1艇身以上。形ごとの過去の1着率（2023/11〜・${slitTab.races.toLocaleString()}レース）÷全体の1着率を、出目確率の1着に掛けています（重み1.0でそのまま、0.5で半分）。2・3着の並びと予想決まり手も、その形での過去の並び・決まり手（例: 2凹むで3コースが勝つときはまくり差し64%、1・2凹むならまくり72%）に寄せています。過去データでは、本当の形がわかっていれば重み1.0が一番よく当たりました。予想に自信がないときは「参考」に。この予想は保存されず、集計用の予想にも入りません。</div>
