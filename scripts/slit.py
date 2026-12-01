@@ -60,6 +60,7 @@ def main():
     tbl = {"shape": collections.defaultdict(lambda: [0] * 7), "detail": collections.defaultdict(lambda: [0] * 7)}
     # 形(のぞく・凹むだけ) × 1着のコース ごとの、決まり手と(2着,3着)の並び。手動のスリット予想で2・3着と予想決まり手を動かすのに使う
     kimc = collections.defaultdict(collections.Counter); pairc = collections.defaultdict(collections.Counter)
+    auto4 = collections.defaultdict(lambda: [0] * 7)   # 1〜4コースの形(のぞく・並び・凹む)ごとの [レース数, 1着1〜6コースの回数]。自動のスリット予想用
     agg = {"shape": collections.defaultdict(lambda: {"n": 0, "w": [0] * 7, "r2": [0] * 7, "r3": [0] * 7, "venues": collections.Counter()}),
            "detail": collections.defaultdict(lambda: {"n": 0, "w": [0] * 7, "r2": [0] * 7, "r3": [0] * 7, "venues": collections.Counter()})}
     total, days = 0, []
@@ -86,6 +87,9 @@ def main():
                 total += 1
                 pos = {pl[c]: c for c in pl if pl[c]}
                 skey = ",".join(str((lv[c] > 0) - (lv[c] < 0)) for c in range(1, 7))
+                a4 = auto4[",".join(skey.split(",")[:4])]
+                a4[0] += 1
+                a4[pos[1]] += 1
                 if all(x in pos for x in (1, 2, 3)):
                     kimc[f"{skey}|{pos[1]}"][r.get("kimarite") or "その他"] += 1
                     pairc[f"{skey}|{pos[1]}"][f"{pos[2]}-{pos[3]}"] += 1
@@ -115,6 +119,7 @@ def main():
              "auto": {"b": 0.43, "sd": 0.047, "w": 0.25, "n": 300},
              "shape": dict(tbl["shape"]), "detail": {k: v for k, v in tbl["detail"].items() if v[0] >= 10},
              "kim": {k: dict(v) for k, v in kimc.items() if sum(v.values()) >= 5},
+             "auto4": dict(auto4),
              "pair": {k: dict(v) for k, v in pairc.items() if sum(v.values()) >= 5}}
     os.makedirs(os.path.dirname(a.table), exist_ok=True)
     with open(a.table, "w", encoding="utf-8") as fp:

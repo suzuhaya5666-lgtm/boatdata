@@ -26,7 +26,7 @@ const NAMES = ["ZERO", "CLS_NUM", "demeQ", "demeAdjust", "featGroups", "defaultM
   "PTS_TBL", "ptsKind", "wCmp", "addDay", "dayPath", "isPrelimDay", "prelimRaces", "raceOutcome", "seriesPoints", "borderOthers", "statusText",
   "KAKE_ADJ", "kakeRules", "kakeTri", "kakeLabels", "kakeByCourse", "isPrelimFinal", "kakeConds",
   // 自動の仮想スリット(画面の出目確率と同じ)
-  "SLIT_LV", "slitRatio", "slitStOf", "slitAuto", "slitTri", "slitApply"];
+  "SLIT_LV", "slitRatio", "slitStOf", "slitAuto", "slitTri", "SLIT_WARN_X", "SLIT_GAP_K", "slitWarnOf", "SLIT_AUTO_W", "slitAutoWarn", "slitApply"];
 const src = NAMES.map(pick).join("\n");
 var state = {};
 eval(src.replace(/^const /gm, "var "));
@@ -229,7 +229,8 @@ function predict(code, race, bi, od, kake) {
   if (bi?.start?.length === 6) order = [0, ...bi.start.map((s) => s.boat)];
   const adj = demeAdjust(demeQ(order, racers, vs.venues[code].all, model), order, ents, racers, bi, model, { ...race, _v: code });
   const kc = kakeByCourse(kake, order);   // 勝負駆けの補正(画面の出目確率と同じ)
-  const tri = slitApply(kakeTri(demeTri(adj.q), kc), J("data/model/slit_table.json"), order, racers, model, null).map((t) => ({ k: t.c.map((c) => order[c]).join("-"), p: t.p }));
+  const slitW = slitWarnOf(J("data/model/slit_warn.json"), order, racers, ents, bi);   // 自動のスリット予想(画面の出目確率と同じ)
+  const tri = slitApply(kakeTri(demeTri(adj.q), kc), J("data/model/slit_table.json"), order, racers, model, null, slitW).map((t) => ({ k: t.c.map((c) => order[c]).join("-"), p: t.p }));
   const ex = {}; tri.forEach((t) => { const k = t.k.split("-").slice(0, 2).join("-"); ex[k] = (ex[k] || 0) + t.p; });
   const exs = Object.entries(ex).sort((a, b) => b[1] - a[1]);
   const o3 = od?.["3t"] || {}, o2 = od?.["2t"] || {};
