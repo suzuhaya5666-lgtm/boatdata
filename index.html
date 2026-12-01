@@ -2194,7 +2194,7 @@ function slitSoroiOf(order, racers, ents, bi, race, grade, code, slitSt) {
 // 係数は data/model/slit_warn.json(過去データのロジスティック回帰)。材料: 平均ST・隣との平均ST差・展示ST・全国勝率(どれもレース内の平均との差÷全体のばらつき)、F持ち、
 // スタートのばらつき(直近60走のSTの標準偏差)、出遅れ率(直近60走でSTの中央値から0.11秒以上遅れた割合)、コース別の凹み率(そのコースの直近30走で0.05秒以上遅れた割合)
 const SLIT_WARN_X = 2;
-function slitWarnOf(W, order, racers, ents, bi) {
+function slitWarnOf(W, order, racers, ents, bi, finalDay) {
   if (!W?.coef) return null;
   const raw = {
     avg_st: (k) => racers[order[k]]?.fst?.st_adj ?? racers[order[k]]?.sheet?.all?.st?.total?.avg ?? null,
@@ -2212,9 +2212,11 @@ function slitWarnOf(W, order, racers, ents, bi) {
     const fs = racers[order[k]]?.fst, sb = fs?.stab;
     if (!sb) continue;
     const nb = k > 1 ? k - 2 : 1, i = k - 1;
-    const A = [1, z.avg_st[i], z.avg_st[i] - z.avg_st[nb], z.ex_st[i], z.nat_win[i], fs.f ? 1 : 0, sb[0], sb[1], fs.lag?.[String(k)]?.[0] ?? 0.15];
+    const sr = bi?.series, me = sr?.racers?.[ents[order[k]]?.regno];
+    const gap = me?.st != null && me.st_n >= 4 && sr.st_cnt >= 60 ? me.st - sr.st_avg : 0;   // 節間の平均ST − その節の場全体の平均ST(秒、＋は遅い)
+    const A = [1, z.avg_st[i], z.avg_st[i] - z.avg_st[nb], z.ex_st[i], z.nat_win[i], fs.f ? 1 : 0, sb[0], sb[1], fs.lag?.[String(k)]?.[0] ?? 0.15, gap, finalDay ? gap : 0];
     const pr = (c) => { const w = W.coef[c]?.w; return w ? 1 / (1 + Math.exp(-w.reduce((a, x, j) => a + x * A[j], 0))) : null; };
-    out.push({ k, down: pr(`${k}d`), downB: W.coef[`${k}d`]?.base, up: pr(`${k}u`), upB: W.coef[`${k}u`]?.base, stab: sb });
+    out.push({ k, down: pr(`${k}d`), downB: W.coef[`${k}d`]?.base, up: pr(`${k}u`), upB: W.coef[`${k}u`]?.base, stab: sb, gap });
   }
   return out;
 }
@@ -3071,7 +3073,8 @@ async function drawDemeTab(v, race, keepPos) {
   if (nobiOn && human) adj.used.push("伸び");
   const slitSt = slitStOf(order, racers, model);
   const slitSoroi = slitSoroiOf(order, racers, ents, bi, race, state.day?.venues?.[state.venue]?.grade, state.venue, slitSt);
-  const slitWarn = slitWarnOf(await cached("data/model/slit_warn.json").catch(() => null), order, racers, ents, bi);
+  const finalDay = Object.values(state.day?.venues?.[state.venue]?.races || {}).some((r) => /優勝戦/.test(r.name || "") && !/準優/.test(r.name || ""));
+  const slitWarn = slitWarnOf(await cached("data/model/slit_warn.json").catch(() => null), order, racers, ents, bi, finalDay);
   if (slitTab && (slitUse?.on || slitSt)) adj.used.push(slitUse?.on ? "スリット予想" : "仮想スリット");
   // 予想決まり手・各艇の査定にも目展示補正を入れる(展示タイムの材料が速い・遅いのと同じ扱い)
   const fiE = model.features.indexOf("exh");
@@ -3126,7 +3129,7 @@ async function drawDemeTab(v, race, keepPos) {
       <div class="sub" style="font-size:12px">${so.good.length ? `揃う材料: ${so.good.map(esc).join("、")}` : ""}${so.good.length && so.bad.length ? " ／ " : ""}${so.bad.length ? `崩れる材料: ${so.bad.map(esc).join("、")}` : ""}${!so.good.length && !so.bad.length ? "目立つ材料なし" : ""}</div>` : "";
     const stTxt = (x) => x.toFixed(2).replace(/^0/, "");
     const warnBox = slitWarn ? `<div class="meta" style="margin-top:6px"><span class="sub">のぞき・凹みの注意（1〜4コース）</span>${warnList.length ? warnList.map(([c, h]) => `<span>${c}コース ${bb(boatOf(c))} ${h}</span>`).join("") : "<span>目立つ艇なし</span>"}</div>` : "";
-    const warnNote = slitWarn ? `<div class="note">揃いやすさは、揃う材料（G3以上・準優・優勝戦、全国勝率の差が小さい、全員のそのコースの凹み率20%未満、コース別平均STの差が小さい、9〜12R）の数から崩れる材料（全国勝率の差が大きい、凹み率30%以上の艇あり、平均STの差が大きい、風4m以上、展示STの差が大きい、常滑・浜名湖・びわこ）の数を引いて、＋2以上で揃いやすい、−3以下で崩れやすい。％はその数のときの過去の割合。注意は、全艇並びを基本に、のぞく・凹むが普段の2倍以上ありそうな艇（％はその確率。普段は凹む9〜13%・のぞく9%、1コースののぞくは18%）。材料はコース別でない平均ST・隣との平均STの差・展示ST・全国勝率・F持ち・スタートのばらつき・出遅れ率（直近60走でSTの真ん中から0.11秒以上遅れた割合）・そのコースの凹み率（直近30走で真ん中から0.05秒以上遅れた割合）。過去の検証では、印が付いたレースの実際の凹み・のぞきは2〜3割で、並びのことの方が多いので、展示やスタート練習で最後は判断を。</div>` : "";
+    const warnNote = slitWarn ? `<div class="note">揃いやすさは、揃う材料（G3以上・準優・優勝戦、全国勝率の差が小さい、全員のそのコースの凹み率20%未満、コース別平均STの差が小さい、9〜12R）の数から崩れる材料（全国勝率の差が大きい、凹み率30%以上の艇あり、平均STの差が大きい、風4m以上、展示STの差が大きい、常滑・浜名湖・びわこ）の数を引いて、＋2以上で揃いやすい、−3以下で崩れやすい。％はその数のときの過去の割合。注意は、全艇並びを基本に、のぞく・凹むが普段の2倍以上ありそうな艇（％はその確率。普段は凹む9〜13%・のぞく9%、1コースののぞくは18%）。材料はコース別でない平均ST・隣との平均STの差・展示ST・全国勝率・F持ち・スタートのばらつき・出遅れ率（直近60走でSTの真ん中から0.11秒以上遅れた割合）・そのコースの凹み率（直近30走で真ん中から0.05秒以上遅れた割合）・節間の平均STと場全体の平均STの差（最終日は効きを強める）。過去の検証では、印が付いたレースの実際の凹み・のぞきは2〜3割で、並びのことの方が多いので、展示やスタート練習で最後は判断を。</div>` : "";
     const head = `<div class="pills"><button class="pill2 ${on ? "" : "on"}" data-slmode="auto">自動（想定STから）</button><button class="pill2 ${on ? "on" : ""}" data-slmode="manual">自分で予想する</button></div>`;
     if (!on) {
       return `<div class="card"><h2>スリット予想</h2>${head}

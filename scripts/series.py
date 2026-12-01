@@ -8,6 +8,7 @@ data/series/YYYYMMDD/<場>.json に {"day": n日目, "racers": {登番: {exh, la
 import datetime as dt
 import gzip
 import json
+import re
 import os
 import sys
 
@@ -25,6 +26,13 @@ def load(path):
             return json.load(f)
     except (OSError, ValueError):
         return None
+
+
+def st_num(s):
+    """本番STの数値(F・L・欠場は None)。"""
+    if not s or not re.match(r"^\d?\.\d+$", str(s)):
+        return None
+    return float(s)
 
 
 def races_of(day, code):
@@ -84,12 +92,19 @@ def build(day, code):
         return None
     n = v.get("day") or 1
     acc = {}
+    sts, st_all = {}, []   # 節間の本番ST(6艇そろったレースだけ)。のぞき・凹みの注意の材料
     for back in range(1, n):
         d = day - dt.timedelta(days=back)
         pv = races_of(d, code)
         if not pv or pv.get("title") != v.get("title"):
             continue
         for no, r in pv.get("races", {}).items():
+            ents = r.get("entries", [])
+            sv = [st_num(e.get("st")) for e in ents]
+            if len(ents) == 6 and all(x is not None for x in sv) and not any(e.get("status") for e in ents):
+                for e, x in zip(ents, sv):
+                    sts.setdefault(e.get("regno"), []).append(x)
+                    st_all.append(x)
             org = org_of(d, code, int(no))
             for e in r.get("entries", []):
                 rg = e.get("regno")
@@ -104,6 +119,9 @@ def build(day, code):
     for rg, a in acc.items():
         racers[rg] = {k: round(sum(x) / len(x), 4) for k, x in a.items() if x}
         racers[rg]["n"] = len(a["exh"])
+    for rg, xs in sts.items():
+        racers.setdefault(rg, {})["st"] = round(sum(xs) / len(xs), 4)
+        racers[rg]["st_n"] = len(xs)
     # 節間成績(出目確率の材料): 前日までの(着順 − 予想の着順)の平均を走数で0に寄せる。model.py と同じ。
     # 予想の着順は data/expect(なければ expect.js で作る)。予想がないレースはコース平均の着順との差
     w = load(os.path.join(DATA, "model", "weights.json")) or {}
@@ -171,7 +189,10 @@ def build(day, code):
             if xs:
                 racers.setdefault(rg, {})["form"] = round(sum(xs) / len(xs) * len(xs) / (len(xs) + fk), 4)
                 racers[rg]["form_n"] = len(xs)
-    return {"day": n, "title": v.get("title"), "racers": racers, "motors": motors}
+    out = {"day": n, "title": v.get("title"), "racers": racers, "motors": motors}
+    if st_all:
+        out["st_avg"], out["st_cnt"] = round(sum(st_all) / len(st_all), 4), len(st_all)
+    return out
 
 
 def main():
