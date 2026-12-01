@@ -2258,7 +2258,8 @@ function slitShareRatio(tab, kind, lv, k, x) {
 }
 function slitPairTri(tri, tab, manual) {
   if (!tab?.pair || !manual?.on || !manual.w) return tri;
-  const tot = {}, out = tri.map((t) => { tot[t.c[0]] = (tot[t.c[0]] || 0) + t.p; return { ...t, p: t.p * Math.pow(slitShareRatio(tab, "pair", manual.lv, t.c[0], `${t.c[1]}-${t.c[2]}`), manual.w) }; });
+  const pw = Math.min(manual.w, 1);   // 2・3着の並びは重み1まで(強い重みは1着だけで検証)
+  const tot = {}, out = tri.map((t) => { tot[t.c[0]] = (tot[t.c[0]] || 0) + t.p; return { ...t, p: t.p * Math.pow(slitShareRatio(tab, "pair", manual.lv, t.c[0], `${t.c[1]}-${t.c[2]}`), pw) }; });
   const sum = {};
   out.forEach((t) => { sum[t.c[0]] = (sum[t.c[0]] || 0) + t.p; });
   out.forEach((t) => { t.p = sum[t.c[0]] ? t.p * tot[t.c[0]] / sum[t.c[0]] : t.p; });   // 1着の確率はそのまま
@@ -2267,7 +2268,7 @@ function slitPairTri(tri, tab, manual) {
 function slitKimAdj(pred, tab, manual) {
   if (!pred || !tab?.kim || !manual?.on || !manual.w) return pred;
   const wr = slitRatio(tab, manual.lv).r;
-  const out = pred.map((r) => ({ ...r, p: r.k >= 1 ? r.p * Math.pow(wr[r.k - 1] * (r.k >= 2 ? slitShareRatio(tab, "kim", manual.lv, r.k, r.t) : 1), manual.w) : r.p }));
+  const out = pred.map((r) => ({ ...r, p: r.k >= 1 ? r.p * Math.pow(wr[r.k - 1], manual.w) * Math.pow(r.k >= 2 ? slitShareRatio(tab, "kim", manual.lv, r.k, r.t) : 1, Math.min(manual.w, 1)) : r.p }));
   const s = out.reduce((a, r) => a + r.p, 0);
   return out.map((r) => ({ ...r, p: r.p / s }));
 }
@@ -3188,8 +3189,8 @@ async function drawDemeTab(v, race, keepPos) {
       ${manualPic}
       ${soroiBox}
       <div class="tbl"><table class="cmp"><thead><tr><th>コース</th><th>スタート</th><th>その形の1着率</th></tr></thead><tbody>${rows}</tbody></table></div>
-      <div class="pills" style="margin-top:8px"><span class="sub">確信度</span>${[[0.5, "参考（重み0.5）"], [1, "強め（重み1.0）"]].map(([x, l]) => `<button class="pill2 ${w === x ? "on" : ""}" data-slw="${x}">${l}</button>`).join("")}</div>
-      <div class="note">のぞく・凹むは6艇のSTの真ん中との差で、並びは0.05秒未満、のぞく・凹むは半艇身（0.05〜0.10秒）、大は1艇身以上。形ごとの過去の1着率（2023/11〜・${slitTab.races.toLocaleString()}レース）÷全体の1着率を、出目確率の1着に掛けています（重み1.0でそのまま、0.5で半分）。2・3着の並びと予想決まり手も、その形での過去の並び・決まり手（例: 2凹むで3コースが勝つときはまくり差し64%、1・2凹むならまくり72%）に寄せています。過去データでは、本当の形がわかっていれば重み1.0が一番よく当たりました。予想に自信がないときは「参考」に。この予想は保存されず、集計用の予想にも入りません。</div>
+      <div class="pills" style="margin-top:8px"><span class="sub">自信度（重み）</span>${[[0.5, "0.5"], [1, "1"], [2, "2"], [3, "3"], [4, "4"], [5, "5"]].map(([x, l]) => `<button class="pill2 ${w === x ? "on" : ""}" data-slw="${x}">${l}</button>`).join("")}</div>
+      <div class="note">のぞく・凹むは6艇のSTの真ん中との差で、並びは0.05秒未満、のぞく・凹むは半艇身（0.05〜0.10秒）、大は1艇身以上。形ごとの過去の1着率（2023/11〜・${slitTab.races.toLocaleString()}レース）÷全体の1着率を、出目確率の1着に掛けています（重み1.0でそのまま、0.5で半分）。2・3着の並びと予想決まり手も、その形での過去の並び・決まり手（例: 2凹むで3コースが勝つときはまくり差し64%、1・2凹むならまくり72%）に寄せています。自信度は1着に掛ける強さ（重み）。過去データで本当の形がわかっていた場合、回収率が一番良かったのは、本命・2連単・1位固定系で2〜3、穴・穴12点・絞り込みで2〜3、2連複・3連複で1（4・5は強すぎて下がり始める）。1着の的中だけなら1が一番。読みに自信がないときは0.5か1に。2・3着の並びと予想決まり手への寄せは、自信度を上げても重み1までにしています。この予想は保存されず、集計用の予想にも入りません。</div>
       ${warnNote}
       <button class="pill2" id="resetSlit" style="margin-top:8px">全艇並びに戻す</button></div>`;
   };
