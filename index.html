@@ -2168,27 +2168,39 @@ function slitPic(order, off, label) {
   }).join("");
   return `<div class="slitpic"><div class="sp-head"><span>コース</span><span>スリット</span></div>${rows}</div>`;
 }
-// スリットの揃いやすさ: 揃う条件の数 − 崩れる条件の数(過去 2023/12〜2026/11・51,699R で、数ごとの全艇並び・1〜4コース並びの割合)
-const SOROI_RATE = { "-6": [10.8, 28.6], "-5": [15.5, 31.5], "-4": [16.6, 34.0], "-3": [19.4, 36.3], "-2": [20.0, 37.8], "-1": [23.1, 39.9], "0": [25.3, 42.4], "1": [26.5, 42.8], "2": [30.6, 46.7], "3": [33.0, 51.1], "4": [35.8, 50.5], "5": [38.7, 55.3] };
-function slitSoroiOf(order, racers, ents, bi, race, grade, code, slitSt) {
-  const good = [], bad = [];
-  const nm = race?.name || "";
-  if ((grade && grade !== "一般") || nm.includes("優勝")) good.push(nm.includes("準優") ? "準優勝戦" : nm.includes("優勝") ? "優勝戦" : "G3以上");
-  const zsd = (xs, sd) => { const ok = xs.filter((x) => x != null); if (ok.length < 6) return null; const m = ok.reduce((a, x) => a + x, 0) / 6; return Math.sqrt(ok.reduce((a, x) => a + ((x - m) / sd) ** 2, 0) / 6); };
-  const nw = zsd([1, 2, 3, 4, 5, 6].map((k) => ents[order[k]]?.nat_win ?? null), 1.0382);
-  if (nw != null) { if (nw < 0.6) good.push("全国勝率の差が小さい"); else if (nw >= 1.0) bad.push("全国勝率の差が大きい"); }
-  const lag = [1, 2, 3, 4, 5, 6].map((k) => racers[order[k]]?.fst?.lag?.[String(k)]?.[0] ?? null);
-  if (lag.every((x) => x != null)) { const mx = Math.max(...lag); if (mx < 0.2) good.push("全員そのコースの凹み率20%未満"); else if (mx >= 0.3) bad.push(`そのコースの凹み率30%以上の艇あり（${lag.map((x, i) => x >= 0.3 ? i + 1 : 0).filter(Boolean).join("・")}コース）`); }
-  if (slitSt) { const sp = zsd(slitSt, 1); if (sp < 0.022) good.push("コース別平均STの差が小さい"); else bad.push("コース別平均STの差が大きい"); }
-  if (race?.no >= 9) good.push("9〜12R");
-  const ws = bi?.weather?.wind;
-  if (ws != null && ws >= 4) bad.push(`風${ws}m`);
-  const ex = [1, 2, 3, 4, 5, 6].map((k) => { const st = (bi?.start || []).find((x) => x.boat === order[k])?.st; if (!st || !/\d/.test(st)) return null; const v = parseFloat(st.replace(/[FL]/g, "")); return Number.isNaN(v) ? null : st.startsWith("F") ? 0 : v; });
-  const es = zsd(ex, 0.0706);
-  if (es != null && es >= 1.1) bad.push("展示STの差が大きい");
-  if (["06", "08", "11"].includes(code)) bad.push("揃いにくい場");
-  const sc = Math.max(-6, Math.min(5, good.length - bad.length));
-  return { sc, good, bad, rate: SOROI_RATE[String(sc)], label: sc >= 2 ? "揃いやすい" : sc <= -3 ? "崩れやすい" : "ふつう" };
+// スリットの揃いやすさ: レースの材料を数字のまま(段階的に)使うロジスティック回帰で、全艇並び・1〜4コース並びの確率を出す。係数は data/model/slit_soroi.json
+// (2023/12〜2026/11・43,778R。以前の「揃う条件の数−崩れる条件の数」より検証期間でよく当たった)。予想が下位2割で崩れやすい、上位2割で揃いやすい
+const SOROI_LAB = { "勝率の差": ["全国勝率の差が小さい", "全国勝率の差が大きい"], "平均STの差": ["コース別平均STの差が小さい", "コース別平均STの差が大きい"], "凹み率の最大": ["凹み率の高い艇がいない", "凹み率の高い艇がいる"],
+  "凹み率の平均": ["凹み率が全体に低い", "凹み率が全体に高い"], "展示STの差": ["展示STがそろっている", "展示STの差が大きい"], "風": ["風が弱い", "風が強い"], "G3以上・準優・優勝": ["グレード戦・準優・優勝戦", "一般戦"],
+  "R番号": ["後半のレース", "前半のレース"], "浜名湖": ["", "浜名湖"], "常滑": ["", "常滑"], "びわこ": ["", "びわこ"], "下関": ["下関", ""], "ばらつきの平均": ["スタートが安定した選手が多い", "スタートのばらつく選手が多い"],
+  "出遅れ率の平均": ["出遅れの少ない選手が多い", "出遅れの多い選手が多い"], "出遅れ率の最大": ["出遅れの多い選手がいない", "出遅れの多い選手がいる"], "F持ちの人数": ["F持ちが少ない", "F持ちが多い"],
+  "節間ST差の大きさ": ["節間のSTが場平均に近い", "節間のSTが場平均から離れた選手が多い"], "節間ST差のばらつき": ["節間のSTがそろっている", "節間のSTの差が大きい"] };
+function slitSoroiOf(SW, order, racers, ents, bi, race, grade, code) {
+  if (!SW?.w6) return null;
+  const B = [1, 2, 3, 4, 5, 6].map((k) => order[k]);
+  const sd = (xs) => { const m = xs.reduce((a, x) => a + x, 0) / xs.length; return Math.sqrt(xs.reduce((a, x) => a + (x - m) ** 2, 0) / xs.length); };
+  const fill = (xs, d) => { const ok = xs.filter((x) => x != null); const m = ok.length ? ok.reduce((a, x) => a + x, 0) / ok.length : d; return xs.map((x) => x ?? m); };
+  const nat = fill(B.map((b) => ents[b]?.nat_win ?? null), 0);
+  const lagOf = (k) => racers[order[k]]?.fst?.lag?.[String(k)];
+  const cav = fill([1, 2, 3, 4, 5, 6].map((k) => lagOf(k)?.[2] ?? null), 0.17);
+  const hr = [1, 2, 3, 4, 5, 6].map((k) => lagOf(k)?.[0] ?? 0.15);
+  const ex = fill(B.map((b) => { const st = (bi?.start || []).find((x) => x.boat === b)?.st; if (!st || !/\d/.test(st)) return null; const v = parseFloat(st.replace(/[FL]/g, "")); return Number.isNaN(v) ? null : st.startsWith("F") ? 0 : v; }), 0);
+  const ws = bi?.weather?.wind, wind = ws == null ? 2.5 : ws <= 1 ? 0.5 : ws <= 3 ? 2.5 : ws <= 5 ? 4.5 : 7;
+  const nm = race?.name || "", g = (grade && grade !== "一般") || nm.includes("優勝") ? 1 : 0;
+  const stab = B.map((b) => racers[b]?.fst?.stab), sv = fill(stab.map((x) => x?.[0] ?? null), 0.063), lt = fill(stab.map((x) => x?.[1] ?? null), 0.025);
+  const sr = bi?.series;
+  const gap = B.map((b) => { const me = sr?.racers?.[ents[b]?.regno]; return me?.st != null && me.st_n >= 1 && sr.st_cnt >= 30 ? (me.st - sr.st_avg) * me.st_n / (me.st_n + SLIT_GAP_K) : 0; });
+  const x = [sd(nat) / 1.0382, sd(cav), Math.max(...hr), hr.reduce((a, v) => a + v, 0) / 6, sd(ex) / 0.0706, wind, g, race?.no || 6, code === "06" ? 1 : 0, code === "08" ? 1 : 0, code === "11" ? 1 : 0, code === "19" ? 1 : 0,
+    sv.reduce((a, v) => a + v, 0) / 6, lt.reduce((a, v) => a + v, 0) / 6, Math.max(...lt), B.filter((b) => racers[b]?.fst?.f).length, gap.reduce((a, v) => a + Math.abs(v), 0) / 6, sd(gap)];
+  const hasEx = (bi?.start || []).some((x) => x.st && /\d/.test(x.st));
+  if (!hasEx) x[4] = SW.mu[4];   // 展示前は展示STの差を平均として扱う
+  const zs = x.map((v, i) => (v - SW.mu[i]) / SW.sd[i]);
+  const lin = (w) => w[0] + zs.reduce((a, z, i) => a + z * w[i + 1], 0);
+  const p6 = 1 / (1 + Math.exp(-lin(SW.w6))), p4 = 1 / (1 + Math.exp(-lin(SW.w4)));
+  const con = zs.map((z, i) => [SW.names[i], z * SW.w6[i + 1]]).filter(([, c]) => Math.abs(c) >= 0.04).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+  const good = con.filter(([, c]) => c > 0).slice(0, 3).map(([n]) => SOROI_LAB[n]?.[0]).filter(Boolean);
+  const bad = con.filter(([, c]) => c < 0).slice(0, 3).map(([n]) => SOROI_LAB[n]?.[1]).filter(Boolean);
+  return { p6, p4, good, bad, label: p6 >= SW.cut[1] ? "揃いやすい" : p6 <= SW.cut[0] ? "崩れやすい" : "ふつう" };
 }
 // のぞき・凹みの注意(1〜4コース): 全艇並びをベースに、のぞく・凹むが普段の2倍以上ありそうな艇に印を付ける。
 // 係数は data/model/slit_warn.json(過去データのロジスティック回帰)。材料: 平均ST・隣との平均ST差・展示ST・全国勝率(どれもレース内の平均との差÷全体のばらつき)、F持ち、
@@ -3074,7 +3086,7 @@ async function drawDemeTab(v, race, keepPos) {
   if (kimUse && kimTab) adj.used.push("決まり手補正");
   if (nobiOn && human) adj.used.push("伸び");
   const slitSt = slitStOf(order, racers, model);
-  const slitSoroi = slitSoroiOf(order, racers, ents, bi, race, state.day?.venues?.[state.venue]?.grade, state.venue, slitSt);
+  const slitSoroi = slitSoroiOf(await cached("data/model/slit_soroi.json").catch(() => null), order, racers, ents, bi, race, state.day?.venues?.[state.venue]?.grade, state.venue);
   const slitWarn = slitWarnOf(await cached("data/model/slit_warn.json").catch(() => null), order, racers, ents, bi);
   if (slitTab && (slitUse?.on || slitSt)) adj.used.push(slitUse?.on ? "スリット予想" : "仮想スリット");
   // 予想決まり手・各艇の査定にも目展示補正を入れる(展示タイムの材料が速い・遅いのと同じ扱い)
@@ -3126,11 +3138,11 @@ async function drawDemeTab(v, race, keepPos) {
     };
     const warnList = [1, 2, 3, 4].map((c) => [c, warnOf(c)]).filter(([, h]) => h);
     const so = slitSoroi;
-    const soroiBox = so ? `<div class="meta" style="margin-top:6px"><span>スリットの揃いやすさ <span class="arebadge ${so.label === "揃いやすい" ? "l0" : so.label === "崩れやすい" ? "l2" : "l1"}">${so.label}</span></span><span>全艇並び ${so.rate[0]}%（普段23%）・1〜4コース並び ${so.rate[1]}%（普段40%）</span></div>
+    const soroiBox = so ? `<div class="meta" style="margin-top:6px"><span>スリットの揃いやすさ <span class="arebadge ${so.label === "揃いやすい" ? "l0" : so.label === "崩れやすい" ? "l2" : "l1"}">${so.label}</span></span><span>全艇並び ${Math.round(so.p6 * 100)}%（普段23%）・1〜4コース並び ${Math.round(so.p4 * 100)}%（普段40%）</span></div>
       <div class="sub" style="font-size:12px">${so.good.length ? `揃う材料: ${so.good.map(esc).join("、")}` : ""}${so.good.length && so.bad.length ? " ／ " : ""}${so.bad.length ? `崩れる材料: ${so.bad.map(esc).join("、")}` : ""}${!so.good.length && !so.bad.length ? "目立つ材料なし" : ""}</div>` : "";
     const stTxt = (x) => x.toFixed(2).replace(/^0/, "");
     const warnBox = slitWarn ? `<div class="meta" style="margin-top:6px"><span class="sub">のぞき・凹みの注意（1〜4コース）</span>${warnList.length ? warnList.map(([c, h]) => `<span>${c}コース ${bb(boatOf(c))} ${h}</span>`).join("") : "<span>目立つ艇なし</span>"}</div>` : "";
-    const warnNote = slitWarn ? `<div class="note">揃いやすさは、揃う材料（G3以上・準優・優勝戦、全国勝率の差が小さい、全員のそのコースの凹み率20%未満、コース別平均STの差が小さい、9〜12R）の数から崩れる材料（全国勝率の差が大きい、凹み率30%以上の艇あり、平均STの差が大きい、風4m以上、展示STの差が大きい、常滑・浜名湖・びわこ）の数を引いて、＋2以上で揃いやすい、−3以下で崩れやすい。％はその数のときの過去の割合。注意は、全艇並びを基本に、のぞく・凹むが普段の2倍以上ありそうな艇（％はその確率。普段は凹む9〜13%・のぞく9%、1コースののぞくは18%）。材料はコース別でない平均ST・隣との平均STの差・展示ST・全国勝率・F持ち・スタートのばらつき・出遅れ率（直近60走でSTの真ん中から0.11秒以上遅れた割合）・そのコースの凹み率（直近30走で真ん中から0.05秒以上遅れた割合）・節間の平均STと場全体の平均STの差（節間の走数が多いほど強く効かせる）。過去の検証では、印が付いたレースの実際の凹み・のぞきは2〜3割で、並びのことの方が多いので、展示やスタート練習で最後は判断を。</div>` : "";
+    const warnNote = slitWarn ? `<div class="note">揃いやすさは、メンバーの全国勝率・コース別平均ST・凹み率・展示ST・スタートのばらつき・出遅れ率・F持ち・節間STの差や、風・グレード・R番号・場を、数字のまま段階的に効かせて出した全艇並びの確率（上位2割で揃いやすい、下位2割で崩れやすい。過去は揃いやすいで全艇並び33%、崩れやすいで16%）。材料は効いている順に3つまで。注意は、全艇並びを基本に、のぞく・凹むが普段の2倍以上ありそうな艇（％はその確率。普段は凹む9〜13%・のぞく9%、1コースののぞくは18%）。材料はコース別でない平均ST・隣との平均STの差・展示ST・全国勝率・F持ち・スタートのばらつき・出遅れ率（直近60走でSTの真ん中から0.11秒以上遅れた割合）・そのコースの凹み率（直近30走で真ん中から0.05秒以上遅れた割合）・節間の平均STと場全体の平均STの差（節間の走数が多いほど強く効かせる）。過去の検証では、印が付いたレースの実際の凹み・のぞきは2〜3割で、並びのことの方が多いので、展示やスタート練習で最後は判断を。</div>` : "";
     const head = `<div class="pills"><button class="pill2 ${on ? "" : "on"}" data-slmode="auto">自動（想定STから）</button><button class="pill2 ${on ? "on" : ""}" data-slmode="manual">自分で予想する</button></div>`;
     if (!on) {
       return `<div class="card"><h2>スリット予想</h2>${head}
