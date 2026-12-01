@@ -121,6 +121,25 @@ function ana12x(tri, o3, nige, code) {
   return { k, ev, nige: Math.round(nige * 10000) / 10000, avg, buy: cond && ev >= 1.4 && k.length > 0 };
 }
 
+// 期待値軸(axev): 予想逃げ率60%以上のレースで、1コースの艇を頭に、1-軸-他・1-他-軸 の8点(3連単)。
+// 軸は8点の期待値(確率×オッズ)の平均が一番高い艇。その艇の2・3着率(予想)が40%以上のときだけ買う。
+// 過去データ(2025/11〜・最終オッズ)で 94.9%(539R、前半101・後半89)。2026/12/1から実績で追う
+function axisEv(tri, o3, h, p23) {   // p23: 艇ごとの2着率＋3着率(予想の着順確率 adj.q のまま)
+  const P = Object.fromEntries(tri.map((t) => [t.k, t.p]));
+  const nige = tri.filter((t) => t.k.startsWith(h + "-")).reduce((a, t) => a + t.p, 0);
+  const B = ["1", "2", "3", "4", "5", "6"].filter((x) => x !== h);
+  let best = null;
+  for (const x of B) {
+    const ks = B.filter((y) => y !== x).flatMap((y) => [`${h}-${x}-${y}`, `${h}-${y}-${x}`]);
+    if (!ks.every((k) => o3[k] > 0)) continue;
+    const ev = ks.reduce((a, k) => a + (P[k] || 0) * o3[k], 0) / ks.length;
+    if (!best || ev > best.ev) best = { x, ks, ev };
+  }
+  if (!best) return null;
+  const r4 = (v) => Math.round(v * 10000) / 10000;
+  return { axis: best.x, k: best.ks, ev: r4(best.ev), nige: r4(nige), p23: r4(p23[best.x] || 0), buy: nige >= 0.6 && (p23[best.x] || 0) >= 0.4 };
+}
+
 // 2連単1位の目を頭・2着に固定した3連単。3着は確率の低い艇を切る
 //   cut1: 1艇切(3点) / cut10・cut15・cut20: 3着になる確率の合計がその%を超えない所まで下から削る
 //   o2: その2連単のオッズ。syn: 各買い目の3連単の合成オッズ(オッズがある時だけ)。
@@ -277,6 +296,7 @@ function predict(code, race, bi, od, kake, sw = 0) {
     ana: hasOdds ? tri.filter((t) => (o3[t.k] || 0) >= 100 && t.p * o3[t.k] >= 1.5).sort((x, y) => y.p * o3[y.k] - x.p * o3[x.k]).slice(0, 5).map(one) : null,
     ana12: hasOdds ? ana12(tri, o3) : null,
     ana12x: hasOdds ? ana12x(tri, o3, win[String(order[1])] || 0, code) : null,
+    axev: hasOdds ? axisEv(tri, o3, String(order[1]), Object.fromEntries([1, 2, 3, 4, 5, 6].map((c) => [String(order[c]), (adj.q[c]?.[1] || 0) + (adj.q[c]?.[2] || 0)]))) : null,
     ex3: ex3(tri, exs, o3, o2),
     ...(blendBets(tri, o3, o2) || {}),
     // 2連複(本命寄りの出目確率): 確率上位3つと、その中で期待値が一番高い目(1.3以上なら買い)
