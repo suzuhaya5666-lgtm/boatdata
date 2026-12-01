@@ -2147,6 +2147,34 @@ function nobiTri(tri, tab, order, nobi) {
   }
   return out;
 }
+// のぞき・凹みの注意(1〜4コース): 全艇並びをベースに、のぞく・凹むが普段の2倍以上ありそうな艇に印を付ける。
+// 係数は data/model/slit_warn.json(過去データのロジスティック回帰)。材料: 平均ST・隣との平均ST差・展示ST・全国勝率(どれもレース内の平均との差÷全体のばらつき)、F持ち、
+// スタートのばらつき(直近60走のSTの標準偏差)、出遅れ率(直近60走でSTの中央値から0.11秒以上遅れた割合)
+const SLIT_WARN_X = 2;
+function slitWarnOf(W, order, racers, ents, bi) {
+  if (!W?.coef) return null;
+  const raw = {
+    avg_st: (k) => racers[order[k]]?.fst?.st_adj ?? racers[order[k]]?.sheet?.all?.st?.total?.avg ?? null,
+    ex_st: (k) => { const st = (bi?.start || []).find((x) => x.boat === order[k])?.st; if (!st || !/\d/.test(st)) return null; const v = parseFloat(st.replace(/[FL]/g, "")); return Number.isNaN(v) ? null : st.startsWith("F") ? 0 : v; },
+    nat_win: (k) => ents[order[k]]?.nat_win ?? null,
+  };
+  const z = {};
+  for (const [f, fn] of Object.entries(raw)) {
+    const xs = [1, 2, 3, 4, 5, 6].map(fn), ok = xs.filter((x) => x != null);
+    const m = ok.length ? ok.reduce((a, x) => a + x, 0) / ok.length : 0;
+    z[f] = xs.map((x) => ok.length ? ((x ?? m) - m) / W.sd[f] : 0);
+  }
+  const out = [];
+  for (let k = 1; k <= 4; k++) {
+    const fs = racers[order[k]]?.fst, sb = fs?.stab;
+    if (!sb) continue;
+    const nb = k > 1 ? k - 2 : 1, i = k - 1;
+    const A = [1, z.avg_st[i], z.avg_st[i] - z.avg_st[nb], z.ex_st[i], z.nat_win[i], fs.f ? 1 : 0, sb[0], sb[1]];
+    const pr = (c) => { const w = W.coef[c]?.w; return w ? 1 / (1 + Math.exp(-w.reduce((a, x, j) => a + x * A[j], 0))) : null; };
+    out.push({ k, down: pr(`${k}d`), downB: W.coef[`${k}d`]?.base, up: pr(`${k}u`), upB: W.coef[`${k}u`]?.base, stab: sb });
+  }
+  return out;
+}
 // 手動のスリット予想の形(のぞく・凹むだけ)で、1着ごとの2・3着の並びと予想決まり手を組み直す。
 // 表は slit_table.json の pair・kim(形|1着コース ごとの回数)。少ない形は1着コース全体の並びへ寄せる(m レース分)
 const SLIT_PAIR_M = 20;
@@ -2999,6 +3027,7 @@ async function drawDemeTab(v, race, keepPos) {
   if (kimUse && kimTab) adj.used.push("決まり手補正");
   if (nobiOn && human) adj.used.push("伸び");
   const slitSt = slitStOf(order, racers, model);
+  const slitWarn = slitWarnOf(await cached("data/model/slit_warn.json").catch(() => null), order, racers, ents, bi);
   if (slitTab && (slitUse?.on || slitSt)) adj.used.push(slitUse?.on ? "スリット予想" : "仮想スリット");
   // 予想決まり手・各艇の査定にも目展示補正を入れる(展示タイムの材料が速い・遅いのと同じ扱い)
   const fiE = model.features.indexOf("exh");
@@ -3038,20 +3067,34 @@ async function drawDemeTab(v, race, keepPos) {
     };
     const on = !!slitM?.on, lv = slitM?.lv || [0, 0, 0, 0, 0, 0], w = slitM?.w ?? 0.5;
     const auto = slitAuto(slitTab, slitSt);
+    const pc0 = (x) => `${Math.round(x * 100)}%`;
+    const warnOf = (c) => {
+      const w = slitWarn?.find((x) => x.k === c);
+      if (!w) return "";
+      const b = [];
+      if (w.down != null && w.down >= w.downB * SLIT_WARN_X) b.push(`<span class="arebadge l2">凹み注意 ${pc0(w.down)}</span>`);
+      if (w.up != null && w.up >= w.upB * SLIT_WARN_X) b.push(`<span class="arebadge l0">のぞき注意 ${pc0(w.up)}</span>`);
+      return b.join(" ");
+    };
+    const warnList = [1, 2, 3, 4].map((c) => [c, warnOf(c)]).filter(([, h]) => h);
+    const warnBox = slitWarn ? `<div class="meta" style="margin-top:6px"><span class="sub">のぞき・凹みの注意（1〜4コース）</span>${warnList.length ? warnList.map(([c, h]) => `<span>${c}コース ${bb(boatOf(c))} ${h}</span>`).join("") : "<span>目立つ艇なし</span>"}</div>` : "";
+    const warnNote = slitWarn ? `<div class="note">注意は、全艇並びを基本に、のぞく・凹むが普段の2倍以上ありそうな艇（％はその確率。普段は凹む9〜13%・のぞく9%、1コースののぞくは18%）。材料はコース別でない平均ST・隣との平均STの差・展示ST・全国勝率・F持ち・スタートのばらつき・出遅れ率（直近60走でSTの真ん中から0.11秒以上遅れた割合）。過去の検証では、印が付いたレースの実際の凹み・のぞきは2〜3割で、並びのことの方が多いので、展示やスタート練習で最後は判断を。</div>` : "";
     const head = `<div class="pills"><button class="pill2 ${on ? "" : "on"}" data-slmode="auto">自動（想定STから）</button><button class="pill2 ${on ? "on" : ""}" data-slmode="manual">自分で予想する</button></div>`;
     if (!on) {
       return `<div class="card"><h2>スリット予想</h2>${head}
         ${auto ? `<div class="meta">${[1, 2, 3, 4, 5, 6].map((c) => `<span>${c}コース ${bb(boatOf(c))} ×${auto[c - 1].toFixed(2)}</span>`).join("")}</div>` : `<div class="note">想定STがそろわないので、自動の仮想スリットは使っていません。</div>`}
-        <div class="note">各艇の想定ST（コース別の平均ST）から、本番のスリットの形を確率で出し、形ごとの過去の1着率で1着の確率を少しだけ（重み${slitTab.auto.w}）動かしています。×の数字はその比（1より大きいと1着が増える）。想定STは本番STとの相関が0.3ほどしかないので、動きは小さめです。「自分で予想する」で、各コースののぞく・凹むを選べます。</div></div>`;
+        ${warnBox}
+        <div class="note">各艇の想定ST（コース別の平均ST）から、本番のスリットの形を確率で出し、形ごとの過去の1着率で1着の確率を少しだけ（重み${slitTab.auto.w}）動かしています。×の数字はその比（1より大きいと1着が増える）。想定STは本番STとの相関が0.3ほどしかないので、動きは小さめです。「自分で予想する」で、各コースののぞく・凹むを選べます。</div>${warnNote}</div>`;
     }
     const r = slitRatio(slitTab, lv);
-    const rows = [1, 2, 3, 4, 5, 6].map((c) => `<tr><td>${c}コース ${bb(boatOf(c))}</td><td><div class="pills">${SLIT_LV.map(([k, l]) => `<button class="pill2 ${lv[c - 1] === k ? "on" : ""}" data-slv="${c}:${k}">${l}</button>`).join("")}</div></td>
+    const rows = [1, 2, 3, 4, 5, 6].map((c) => `<tr><td>${c}コース ${bb(boatOf(c))}${warnOf(c) ? `<br>${warnOf(c)}` : ""}</td><td><div class="pills">${SLIT_LV.map(([k, l]) => `<button class="pill2 ${lv[c - 1] === k ? "on" : ""}" data-slv="${c}:${k}">${l}</button>`).join("")}</div></td>
       <td>${pct(slitTab.win[c - 1] * r.r[c - 1])}<br><small class="sub">全体 ${pct(slitTab.win[c - 1])}</small></td></tr>`).join("");
     return `<div class="card"><h2>スリット予想</h2>${head}
       <div class="meta"><span>形: <b>${esc(shapeName(lv))}</b></span><span>過去 ${r.n.toLocaleString()}レース${r.detail ? "" : (lv.some((x) => Math.abs(x) === 2) ? "（大きさまで分けた形が少ないので、のぞく・凹むだけの形で）" : "")}</span></div>
       <div class="tbl"><table class="cmp"><thead><tr><th>コース</th><th>スタート</th><th>その形の1着率</th></tr></thead><tbody>${rows}</tbody></table></div>
       <div class="pills" style="margin-top:8px"><span class="sub">確信度</span>${[[0.5, "参考（重み0.5）"], [1, "強め（重み1.0）"]].map(([x, l]) => `<button class="pill2 ${w === x ? "on" : ""}" data-slw="${x}">${l}</button>`).join("")}</div>
       <div class="note">のぞく・凹むは6艇のSTの真ん中との差で、並びは0.05秒未満、のぞく・凹むは半艇身（0.05〜0.10秒）、大は1艇身以上。形ごとの過去の1着率（2023/11〜・${slitTab.races.toLocaleString()}レース）÷全体の1着率を、出目確率の1着に掛けています（重み1.0でそのまま、0.5で半分）。2・3着の並びと予想決まり手も、その形での過去の並び・決まり手（例: 2凹むで3コースが勝つときはまくり差し64%、1・2凹むならまくり72%）に寄せています。過去データでは、本当の形がわかっていれば重み1.0が一番よく当たりました。予想に自信がないときは「参考」に。この予想は保存されず、集計用の予想にも入りません。</div>
+      ${warnNote}
       <button class="pill2" id="resetSlit" style="margin-top:8px">全艇並びに戻す</button></div>`;
   };
   // 逃げ率を締切前のオッズと比べる。オッズ40%未満なのに予想が8pt以上高いときは、実際はオッズとほぼ同じだった(過去445レースで予想42%・オッズ29%・実際29%)

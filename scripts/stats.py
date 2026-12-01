@@ -234,7 +234,12 @@ def f_state(recs, today):
         adj = fs[0] / fs[1]
     else:
         adj = normal + FDELTA[min(f, 2)] if normal is not None else None
-    return {"f": f, "fp": fp, "st_adj": round(adj, 4) if adj is not None else None, "st": st}
+    # スタート安定率(ばらつき)と出遅れ率: 6艇そろったレースの直近60走。ばらつき=STの標準偏差、出遅れ率=STの中央値から0.11秒以上遅れた割合
+    sm = [(st_value(r[8]), r[12]) for r in recs if len(r) > 12 and r[12] is not None][-60:]
+    stab = None
+    if len(sm) >= 20:
+        stab = [round(statistics.pstdev([a for a, _ in sm]), 4), round(sum(b >= 0.11 - 1e-9 for _, b in sm) / len(sm), 4), len(sm)]
+    return {"f": f, "fp": fp, "st_adj": round(adj, 4) if adj is not None else None, "st": st, "stab": stab}
 
 
 KM3 = ("差し", "まくり", "まくり差し")
@@ -359,13 +364,16 @@ def main():
         km = race.get("kimarite")
         winner = next((e for e in ents if e.get("place") == 1), None)
         c1won = winner is not None and winner["course"] == 1
+        sts = [st_value(e.get("st")) for e in ents]   # 6艇そろったレースだけ、STの中央値との差(スタート安定率・出遅れ率用)
+        smed = (sorted(sts)[2] + sorted(sts)[3]) / 2 if len(ents) == 6 and all(x is not None for x in sts) and not any(e.get("status") for e in ents) else None
         for e in ents:
             oth = tuple((o["course"], o.get("place")) for o in ents if o is not e)
             hist.setdefault(e["regno"], []).append((
                 date, code, e["course"], e.get("place"),
                 km if e.get("place") == 1 and km else None,
                 km if e["course"] == 1 and winner is not None and winner is not e and km else None,
-                e["course"] >= 2 and c1won, cat, e.get("st"), oth, e.get("status"), e.get("boat")))
+                e["course"] >= 2 and c1won, cat, e.get("st"), oth, e.get("status"), e.get("boat"),
+                round(st_value(e.get("st")) - smed, 3) if smed is not None else None))
             if e.get("name"):
                 names[e["regno"]] = e["name"]
 
