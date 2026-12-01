@@ -2147,6 +2147,43 @@ function nobiTri(tri, tab, order, nobi) {
   }
   return out;
 }
+// 手動のスリット予想の形(のぞく・凹むだけ)で、1着ごとの2・3着の並びと予想決まり手を組み直す。
+// 表は slit_table.json の pair・kim(形|1着コース ごとの回数)。少ない形は1着コース全体の並びへ寄せる(m レース分)
+const SLIT_PAIR_M = 20;
+function slitBase(tab, kind) {
+  const key = "_base_" + kind;
+  if (tab[key]) return tab[key];
+  const b = {};
+  for (const [sk, cnt] of Object.entries(tab[kind] || {})) {
+    const k = sk.split("|")[1];
+    b[k] = b[k] || {};
+    for (const [x, n] of Object.entries(cnt)) b[k][x] = (b[k][x] || 0) + n;
+  }
+  return (tab[key] = b);
+}
+function slitShareRatio(tab, kind, lv, k, x) {
+  const b = slitBase(tab, kind)[String(k)], c = tab[kind]?.[`${lv.map((v) => Math.sign(v)).join(",")}|${k}`];
+  if (!b) return 1;
+  const nb = Object.values(b).reduce((a, y) => a + y, 0), sh = (b[x] || 0) / nb;
+  if (!sh) return 1;
+  const n = c ? Object.values(c).reduce((a, y) => a + y, 0) : 0;
+  return ((c?.[x] || 0) + SLIT_PAIR_M * sh) / (n + SLIT_PAIR_M) / sh;
+}
+function slitPairTri(tri, tab, manual) {
+  if (!tab?.pair || !manual?.on || !manual.w) return tri;
+  const tot = {}, out = tri.map((t) => { tot[t.c[0]] = (tot[t.c[0]] || 0) + t.p; return { ...t, p: t.p * Math.pow(slitShareRatio(tab, "pair", manual.lv, t.c[0], `${t.c[1]}-${t.c[2]}`), manual.w) }; });
+  const sum = {};
+  out.forEach((t) => { sum[t.c[0]] = (sum[t.c[0]] || 0) + t.p; });
+  out.forEach((t) => { t.p = sum[t.c[0]] ? t.p * tot[t.c[0]] / sum[t.c[0]] : t.p; });   // 1着の確率はそのまま
+  return out.sort((x, y) => y.p - x.p);
+}
+function slitKimAdj(pred, tab, manual) {
+  if (!pred || !tab?.kim || !manual?.on || !manual.w) return pred;
+  const wr = slitRatio(tab, manual.lv).r;
+  const out = pred.map((r) => ({ ...r, p: r.k >= 1 ? r.p * Math.pow(wr[r.k - 1] * (r.k >= 2 ? slitShareRatio(tab, "kim", manual.lv, r.k, r.t) : 1), manual.w) : r.p }));
+  const s = out.reduce((a, r) => a + r.p, 0);
+  return out.map((r) => ({ ...r, p: r.p / s }));
+}
 // 出目確率にスリットを反映する。manual(画面で自分が予想した形 {on, lv, w})があればそれを、なければ自動の仮想スリット(重みは表の auto.w)
 function slitApply(tri, tab, order, racers, model, manual) {
   if (!tab) return tri;
@@ -2883,7 +2920,8 @@ async function computeDeme(race, lean) {
   const slitTab = await cached("data/model/slit_table.json").catch(() => null);
   const kimTab = state.kims?.[`${state.date}_${vc}_${race.no}`] || state.nobis?.[`${state.date}_${vc}_${race.no}`] ? await cached("data/model/kim_table.json").catch(() => null) : null;
   const hk = `${state.date}_${vc}_${race.no}`, hu = state.human !== false;
-  const tri = nobiTri(kimScenario(slitApply(kakeTri(demeTri(eyeQ(adj.q, model, order, hu ? state.eyes?.[hk] : null), model, lean ?? leanOf()), kc), slitTab, order, racers, model, hu ? state.slits?.[hk] : null), kimTab, hu ? state.kims?.[hk] : null), kimTab, order, hu ? state.nobis?.[hk] : null)
+  const slitH = hu ? state.slits?.[hk] : null;
+  const tri = nobiTri(kimScenario(slitPairTri(slitApply(kakeTri(demeTri(eyeQ(adj.q, model, order, hu ? state.eyes?.[hk] : null), model, lean ?? leanOf()), kc), slitTab, order, racers, model, slitH), slitTab, slitH), kimTab, hu ? state.kims?.[hk] : null), kimTab, order, hu ? state.nobis?.[hk] : null)
     .map((t) => ({ b: t.c.map((c) => order[c]), p: t.p }));
   const prob = {};  // 券種 -> {組番: 確率}
   const add = (bet, k, p) => { (prob[bet] = prob[bet] || {})[k] = (prob[bet][k] || 0) + p; };
@@ -2957,7 +2995,7 @@ async function drawDemeTab(v, race, keepPos) {
   const kimTab = await cached("data/model/kim_table.json").catch(() => null);
   state.nobis = state.nobis || {};
   const nobi = state.nobis[key] || {}, nobiOn = Object.values(nobi).some((x) => x), nobiUse = human ? nobi : null;
-  const triAll = nobiTri(kimScenario(slitApply(kakeTri(demeTri(q, model, lean), kakeC), slitTab, order, racers, model, slitUse), kimTab, kimUse), kimTab, order, nobiUse);
+  const triAll = nobiTri(kimScenario(slitPairTri(slitApply(kakeTri(demeTri(q, model, lean), kakeC), slitTab, order, racers, model, slitUse), slitTab, slitUse), kimTab, kimUse), kimTab, order, nobiUse);
   if (kimUse && kimTab) adj.used.push("決まり手補正");
   if (nobiOn && human) adj.used.push("伸び");
   const slitSt = slitStOf(order, racers, model);
@@ -2979,7 +3017,7 @@ async function drawDemeTab(v, race, keepPos) {
   const kimPredH = (() => {
     const pr = kimPredict(kimModel, model, adjH.Z, order, racers, ents[order[3]]?.class);
     if (!pr) return pr;
-    let out = pr;
+    let out = slitKimAdj(pr, slitTab, slitUse);
     if (kimUse) out = out.map((r) => ({ ...r, p: (1 - kimUse.w) * r.p + (r.k === kimUse.c && r.t === kimUse.k ? kimUse.w : 0) }));
     for (const [b, lv] of Object.entries(nobiUse || {})) {
       const c = order.indexOf(Number(b)), kt = nobiKim(c);
@@ -3013,7 +3051,7 @@ async function drawDemeTab(v, race, keepPos) {
       <div class="meta"><span>形: <b>${esc(shapeName(lv))}</b></span><span>過去 ${r.n.toLocaleString()}レース${r.detail ? "" : (lv.some((x) => Math.abs(x) === 2) ? "（大きさまで分けた形が少ないので、のぞく・凹むだけの形で）" : "")}</span></div>
       <div class="tbl"><table class="cmp"><thead><tr><th>コース</th><th>スタート</th><th>その形の1着率</th></tr></thead><tbody>${rows}</tbody></table></div>
       <div class="pills" style="margin-top:8px"><span class="sub">確信度</span>${[[0.5, "参考（重み0.5）"], [1, "強め（重み1.0）"]].map(([x, l]) => `<button class="pill2 ${w === x ? "on" : ""}" data-slw="${x}">${l}</button>`).join("")}</div>
-      <div class="note">のぞく・凹むは6艇のSTの真ん中との差で、並びは0.05秒未満、のぞく・凹むは半艇身（0.05〜0.10秒）、大は1艇身以上。形ごとの過去の1着率（2023/11〜・${slitTab.races.toLocaleString()}レース）÷全体の1着率を、出目確率の1着に掛けています（重み1.0でそのまま、0.5で半分）。過去データでは、本当の形がわかっていれば重み1.0が一番よく当たりました。予想に自信がないときは「参考」に。この予想は保存されず、集計用の予想にも入りません。</div>
+      <div class="note">のぞく・凹むは6艇のSTの真ん中との差で、並びは0.05秒未満、のぞく・凹むは半艇身（0.05〜0.10秒）、大は1艇身以上。形ごとの過去の1着率（2023/11〜・${slitTab.races.toLocaleString()}レース）÷全体の1着率を、出目確率の1着に掛けています（重み1.0でそのまま、0.5で半分）。2・3着の並びと予想決まり手も、その形での過去の並び・決まり手（例: 2凹むで3コースが勝つときはまくり差し64%、1・2凹むならまくり72%）に寄せています。過去データでは、本当の形がわかっていれば重み1.0が一番よく当たりました。予想に自信がないときは「参考」に。この予想は保存されず、集計用の予想にも入りません。</div>
       <button class="pill2" id="resetSlit" style="margin-top:8px">全艇並びに戻す</button></div>`;
   };
   // 逃げ率を締切前のオッズと比べる。オッズ40%未満なのに予想が8pt以上高いときは、実際はオッズとほぼ同じだった(過去445レースで予想42%・オッズ29%・実際29%)

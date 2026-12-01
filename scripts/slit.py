@@ -58,6 +58,8 @@ def main():
                     help="出目確率の画面と予想(pred.js)が使う形の表。キーは1〜6コースの段階(-2=1艇身のぞく … 2=1艇身凹む)をカンマでつないだもの")
     a = ap.parse_args()
     tbl = {"shape": collections.defaultdict(lambda: [0] * 7), "detail": collections.defaultdict(lambda: [0] * 7)}
+    # 形(のぞく・凹むだけ) × 1着のコース ごとの、決まり手と(2着,3着)の並び。手動のスリット予想で2・3着と予想決まり手を動かすのに使う
+    kimc = collections.defaultdict(collections.Counter); pairc = collections.defaultdict(collections.Counter)
     agg = {"shape": collections.defaultdict(lambda: {"n": 0, "w": [0] * 7, "r2": [0] * 7, "r3": [0] * 7, "venues": collections.Counter()}),
            "detail": collections.defaultdict(lambda: {"n": 0, "w": [0] * 7, "r2": [0] * 7, "r3": [0] * 7, "venues": collections.Counter()})}
     total, days = 0, []
@@ -82,6 +84,11 @@ def main():
                 base = (s[2] + s[3]) / 2
                 lv = {c: level(st[c] - base) for c in st}
                 total += 1
+                pos = {pl[c]: c for c in pl if pl[c]}
+                skey = ",".join(str((lv[c] > 0) - (lv[c] < 0)) for c in range(1, 7))
+                if all(x in pos for x in (1, 2, 3)):
+                    kimc[f"{skey}|{pos[1]}"][r.get("kimarite") or "その他"] += 1
+                    pairc[f"{skey}|{pos[1]}"][f"{pos[2]}-{pos[3]}"] += 1
                 for kind, key in (("shape", ",".join(str((lv[c] > 0) - (lv[c] < 0)) for c in range(1, 7))), ("detail", ",".join(str(lv[c]) for c in range(1, 7)))):
                     t = tbl[kind][key]
                     t[0] += 1
@@ -106,7 +113,9 @@ def main():
              "win": [x / total for x in allw],
              # 自動の仮想スリット: 想定ST(予報スリットと同じ)の中央値との差 × b に、ばらつき sd を乗せて形の確率を出す。重み w で出目確率へ
              "auto": {"b": 0.43, "sd": 0.047, "w": 0.25, "n": 300},
-             "shape": dict(tbl["shape"]), "detail": {k: v for k, v in tbl["detail"].items() if v[0] >= 10}}
+             "shape": dict(tbl["shape"]), "detail": {k: v for k, v in tbl["detail"].items() if v[0] >= 10},
+             "kim": {k: dict(v) for k, v in kimc.items() if sum(v.values()) >= 5},
+             "pair": {k: dict(v) for k, v in pairc.items() if sum(v.values()) >= 5}}
     os.makedirs(os.path.dirname(a.table), exist_ok=True)
     with open(a.table, "w", encoding="utf-8") as fp:
         json.dump(table, fp, ensure_ascii=False, separators=(",", ":"))
