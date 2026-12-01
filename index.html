@@ -2170,7 +2170,7 @@ function slitPic(order, off, label) {
 }
 // のぞき・凹みの注意(1〜4コース): 全艇並びをベースに、のぞく・凹むが普段の2倍以上ありそうな艇に印を付ける。
 // 係数は data/model/slit_warn.json(過去データのロジスティック回帰)。材料: 平均ST・隣との平均ST差・展示ST・全国勝率(どれもレース内の平均との差÷全体のばらつき)、F持ち、
-// スタートのばらつき(直近60走のSTの標準偏差)、出遅れ率(直近60走でSTの中央値から0.11秒以上遅れた割合)
+// スタートのばらつき(直近60走のSTの標準偏差)、出遅れ率(直近60走でSTの中央値から0.11秒以上遅れた割合)、コース別の凹み率(そのコースの直近30走で0.05秒以上遅れた割合)
 const SLIT_WARN_X = 2;
 function slitWarnOf(W, order, racers, ents, bi) {
   if (!W?.coef) return null;
@@ -2190,7 +2190,7 @@ function slitWarnOf(W, order, racers, ents, bi) {
     const fs = racers[order[k]]?.fst, sb = fs?.stab;
     if (!sb) continue;
     const nb = k > 1 ? k - 2 : 1, i = k - 1;
-    const A = [1, z.avg_st[i], z.avg_st[i] - z.avg_st[nb], z.ex_st[i], z.nat_win[i], fs.f ? 1 : 0, sb[0], sb[1]];
+    const A = [1, z.avg_st[i], z.avg_st[i] - z.avg_st[nb], z.ex_st[i], z.nat_win[i], fs.f ? 1 : 0, sb[0], sb[1], fs.lag?.[String(k)]?.[0] ?? 0.15];
     const pr = (c) => { const w = W.coef[c]?.w; return w ? 1 / (1 + Math.exp(-w.reduce((a, x, j) => a + x * A[j], 0))) : null; };
     out.push({ k, down: pr(`${k}d`), downB: W.coef[`${k}d`]?.base, up: pr(`${k}u`), upB: W.coef[`${k}u`]?.base, stab: sb });
   }
@@ -3100,7 +3100,7 @@ async function drawDemeTab(v, race, keepPos) {
     const warnList = [1, 2, 3, 4].map((c) => [c, warnOf(c)]).filter(([, h]) => h);
     const stTxt = (x) => x.toFixed(2).replace(/^0/, "");
     const warnBox = slitWarn ? `<div class="meta" style="margin-top:6px"><span class="sub">のぞき・凹みの注意（1〜4コース）</span>${warnList.length ? warnList.map(([c, h]) => `<span>${c}コース ${bb(boatOf(c))} ${h}</span>`).join("") : "<span>目立つ艇なし</span>"}</div>` : "";
-    const warnNote = slitWarn ? `<div class="note">注意は、全艇並びを基本に、のぞく・凹むが普段の2倍以上ありそうな艇（％はその確率。普段は凹む9〜13%・のぞく9%、1コースののぞくは18%）。材料はコース別でない平均ST・隣との平均STの差・展示ST・全国勝率・F持ち・スタートのばらつき・出遅れ率（直近60走でSTの真ん中から0.11秒以上遅れた割合）。過去の検証では、印が付いたレースの実際の凹み・のぞきは2〜3割で、並びのことの方が多いので、展示やスタート練習で最後は判断を。</div>` : "";
+    const warnNote = slitWarn ? `<div class="note">注意は、全艇並びを基本に、のぞく・凹むが普段の2倍以上ありそうな艇（％はその確率。普段は凹む9〜13%・のぞく9%、1コースののぞくは18%）。材料はコース別でない平均ST・隣との平均STの差・展示ST・全国勝率・F持ち・スタートのばらつき・出遅れ率（直近60走でSTの真ん中から0.11秒以上遅れた割合）・そのコースの凹み率（直近30走で真ん中から0.05秒以上遅れた割合）。過去の検証では、印が付いたレースの実際の凹み・のぞきは2〜3割で、並びのことの方が多いので、展示やスタート練習で最後は判断を。</div>` : "";
     const head = `<div class="pills"><button class="pill2 ${on ? "" : "on"}" data-slmode="auto">自動（想定STから）</button><button class="pill2 ${on ? "on" : ""}" data-slmode="manual">自分で予想する</button></div>`;
     if (!on) {
       return `<div class="card"><h2>スリット予想</h2>${head}

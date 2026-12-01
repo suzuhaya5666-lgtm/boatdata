@@ -239,7 +239,13 @@ def f_state(recs, today):
     stab = None
     if len(sm) >= 20:
         stab = [round(statistics.pstdev([a for a, _ in sm]), 4), round(sum(b >= 0.11 - 1e-9 for _, b in sm) / len(sm), 4), len(sm)]
-    return {"f": f, "fp": fp, "st_adj": round(adj, 4) if adj is not None else None, "st": st, "stab": stab}
+    # コース別の凹み率: そのコースの直近30走(6艇そろったレース)で、STの中央値から0.05秒以上遅れた割合 [率, 本数]。10走未満は出さない
+    lag = {}
+    for c in range(1, 7):
+        xs = [r[12] for r in recs if r[2] == c and len(r) > 12 and r[12] is not None and st_value(r[8]) is not None][-30:]
+        if len(xs) >= 10:
+            lag[str(c)] = [round(sum(x >= 0.05 - 1e-9 for x in xs) / len(xs), 4), len(xs)]
+    return {"f": f, "fp": fp, "st_adj": round(adj, 4) if adj is not None else None, "st": st, "stab": stab, "lag": lag}
 
 
 KM3 = ("差し", "まくり", "まくり差し")
