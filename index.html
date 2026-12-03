@@ -2053,8 +2053,8 @@ function sgFirstCourses(order, racers, grade, code, dateIso) {
   }
   return out;
 }
-const kakeRules = (conds) => [...KAKE_ADJ.filter((r) => r.cats.includes(conds?.[r.c]) && (!r.grades || r.grades.includes(conds?.g))),
-  ...(conds?.sg0 || []).map((c) => ({ c, a: SG_FIRST.a, b: SG_FIRST.b, label: `SG初出場の${c}コース 1着×${SG_FIRST.a}` }))];
+// (pred.js が1行で読み込むので1行で書く)
+const kakeRules = (conds) => [...KAKE_ADJ.filter((r) => r.cats.includes(conds?.[r.c]) && (!r.grades || r.grades.includes(conds?.g))), ...(conds?.sg0 || []).map((c) => ({ c, a: SG_FIRST.a, b: SG_FIRST.b, label: `SG初出場の${c}コース 1着×${SG_FIRST.a}` }))];
 // conds: {コース: 条件(何着以内)}。tri: [{c: [1着, 2着, 3着のコース], p}]
 function kakeTri(tri, conds) {
   const rules = kakeRules(conds);
