@@ -347,6 +347,18 @@ def near_odds():
 STALL = 0   # 締切間際なのに展示が取れない状態が続いた回数(公式サイトにこの実行環境が弾かれている時など)
 
 
+def queue_next():
+    """次の実行を先に予約しておく。同じ concurrency の group なので、この実行が終わるとすぐ始まる
+    (定期実行の遅れで、交代のあいだに締切が来たレースの展示後の予想が抜けるのを防ぐ)"""
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    if not repo:
+        return False
+    r = subprocess.run(["gh", "api", "-X", "POST", f"repos/{repo}/actions/workflows/before.yml/dispatches", "-f", "ref=main"],
+                       capture_output=True)
+    print("次の実行を予約しました" if r.returncode == 0 else f"次の実行の予約に失敗 {r.stderr[-200:]!r}")
+    return r.returncode == 0
+
+
 def restart_elsewhere():
     """別の実行環境でやり直す(新しい実行を予約してから、この実行を終える)"""
     repo = os.environ.get("GITHUB_REPOSITORY")
@@ -482,6 +494,7 @@ def main():
         return
     limit = float(sys.argv[sys.argv.index("--loop") + 1])
     start = time.time()
+    queued = False
     while True:
         t_cycle = time.time()
         try:
@@ -495,6 +508,9 @@ def main():
             break
         if STALL >= 2 and restart_elsewhere():
             break
+        # 終わる15分前に、まだレースが残っていれば次の実行を予約する(終わったらすぐ次が始まる)
+        if not queued and time.time() - start > (limit - 15) * 60:
+            queued = queue_next()
         if time.time() - start > limit * 60:
             print("時間になったので終了(次の実行に引き継ぎ)")
             break
