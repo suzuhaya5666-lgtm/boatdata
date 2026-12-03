@@ -2038,7 +2038,23 @@ async function seriesPoints(date, code) {
 //   2コースで2着以内・3着以内が必要: 2着の目 ×1.2(2着が予想より約4pt多い。1着はほぼ予想どおり)
 //   SG・G1で1着でも準優に届かない3・4コース: 1着・2着の目 ×0.7(連対が予想より7〜8pt少ない。65節・約400人。2026/11に試しに入れた。データが溜まったら見直す)
 const KAKE_ADJ = [{ c: 1, cats: [2, 3], a: 1.2, b: 1.0, label: "1コース2・3着以内条件（1着↑）" }, { c: 2, cats: [2, 3], a: 1.0, b: 1.2, label: "2コース2・3着以内条件（2着↑）" }, { c: 3, cats: [0], grades: ["SG", "G1"], a: 0.7, b: 0.7, label: "SG・G1 3コース準優絶望（1・2着↓）" }, { c: 4, cats: [0], grades: ["SG", "G1"], a: 0.7, b: 0.7, label: "SG・G1 4コース準優絶望（1・2着↓）" }];
-const kakeRules = (conds) => KAKE_ADJ.filter((r) => r.cats.includes(conds?.[r.c]) && (!r.grades || r.grades.includes(conds?.g)));
+// SG初出場(2023/11以降にSGの出場がない選手)の補正: SGで1着×0.89。ふだんの成績とコースをそろえた過去の比較(全場のSG 2025/1〜・女子のG2を除く・SG初407走、
+// 1着 0.89±0.13(前半0.93・後半0.84)。2着は1.00、3着は0.95±0.12で入れない)。conds.sg0 = 該当するコースの配列
+const SG_FIRST = { a: 0.89, b: 1 };
+function sgFirstCourses(order, racers, grade, code, dateIso) {
+  if (grade !== "SG" || !dateIso) return [];
+  if ([1, 2, 3, 4, 5, 6].every((c) => racers[order[c]]?.female)) return [];   // SGと同じ節の女子戦(G2レディースCC)
+  const today = new Date(dateIso), out = [];
+  for (let c = 1; c <= 6; c++) {
+    const sg = racers[order[c]]?.sg;
+    if (!Array.isArray(sg)) continue;   // 選手データがない(古い)ときは補正しない
+    const past = sg.filter(([vc, d]) => !(vc === code && (today - new Date(d)) / 864e5 <= 7));   // 今の節は除く
+    if (!past.length) out.push(c);
+  }
+  return out;
+}
+const kakeRules = (conds) => [...KAKE_ADJ.filter((r) => r.cats.includes(conds?.[r.c]) && (!r.grades || r.grades.includes(conds?.g))),
+  ...(conds?.sg0 || []).map((c) => ({ c, a: SG_FIRST.a, b: SG_FIRST.b, label: `SG初出場の${c}コース 1着×${SG_FIRST.a}` }))];
 // conds: {コース: 条件(何着以内)}。tri: [{c: [1着, 2着, 3着のコース], p}]
 function kakeTri(tri, conds) {
   const rules = kakeRules(conds);
@@ -3066,7 +3082,7 @@ async function computeDeme(race, lean) {
   const order = state.orders?.[`${state.date}_${vc}_${race.no}`] || base;
   const adj = demeAdjust(demeQ(order, racers, vs.venues[vc].all, model), order, ents, racers, bi, model, race);
   // 勝負駆けの補正(荒れアラートは補正なしで作った境目なので lean=0 のときはかけない)
-  const kc = lean === 0 || lean === "0" ? {} : kakeByCourse(await kakeConds(state.date, vc, race), order);
+  const kc = lean === 0 || lean === "0" ? {} : { ...kakeByCourse(await kakeConds(state.date, vc, race), order), sg0: sgFirstCourses(order, racers, state.day?.venues?.[vc]?.grade, vc, state.date) };
   const slitTab = await cached("data/model/slit_table.json").catch(() => null);
   const kimTab = state.kims?.[`${state.date}_${vc}_${race.no}`] || state.nobis?.[`${state.date}_${vc}_${race.no}`] ? await cached("data/model/kim_table.json").catch(() => null) : null;
   const hk = `${state.date}_${vc}_${race.no}`, hu = state.human !== false;
@@ -3134,7 +3150,7 @@ async function drawDemeTab(v, race, keepPos) {
   const cut = new Set(state.cuts[key] || []);
   const lean = leanOf();
   const triBase = lean === "0" ? null : demeTri(q);  // 荒れアラートは補正なしで
-  const kakeC = kakeByCourse(await kakeConds(state.date, state.venue, race), order);
+  const kakeC = { ...kakeByCourse(await kakeConds(state.date, state.venue, race), order), sg0: sgFirstCourses(order, racers, state.day?.venues?.[state.venue]?.grade, state.venue, state.date) };
   if (state.dtab !== "deme") return;
   const kakeL = kakeLabels(kakeC);
   if (kakeL.length) adj.used.push("勝負駆け");

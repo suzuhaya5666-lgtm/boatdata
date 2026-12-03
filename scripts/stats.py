@@ -417,6 +417,30 @@ def main():
         return [round((cnt[1 + i] + KIM_M * g[1 + i] / g[0]) / (cnt[0] + KIM_M), 4) for i in range(3)]
     fd = {k: {str(c): [0.0, 0] for c in range(7)} for k in ("f1", "f2")}
     rindex = []   # 選手検索用: [登番, 名前, 級別, 支部, 年齢, 最後に走った日, 直近1年の出走数]
+    # SGの出場歴(2023/11以降、全場): 開催グレード(data/grades)でSGの日を拾い、同じ場で3日以内に続く日を1節とする
+    grades = {}
+    for gp in glob.glob(os.path.join(DATA, "grades", "*.json")):
+        try:
+            with open(gp, encoding="utf-8") as f:
+                for gcode, days in json.load(f).items():
+                    for ds, gi in days.items():
+                        if (gi or {}).get("grade") == "SG":
+                            grades[(gcode, ds)] = gi.get("title") or ""
+        except Exception:
+            pass
+
+    def sg_series(recs):
+        ser = []
+        # 女子選手の、SGと同じ節のG2レディースチャレンジカップは除く(女子戦と区別できないので、女子選手はタイトルにレディースがある節を数えない)
+        fem = any(r[7] == "women" for r in recs)
+        for d, c in sorted({(r[0], r[1]) for r in recs if (r[1], r[0].isoformat()) in grades
+                            and not (fem and "レディース" in grades[(r[1], r[0].isoformat())])}):
+            if ser and ser[-1][0] == c and (d - ser[-1][2]).days <= 3:
+                ser[-1][2] = d
+            else:
+                ser.append([c, d, d])
+        return [[c, a.isoformat()] for c, a, _ in ser]
+
     for regno, recs in hist.items():
         recs1y = [r for r in recs if r[0] > year_ago]
         if not recs1y:
@@ -431,6 +455,8 @@ def main():
                         for rs in [[r for r in recs1y if in_cat(cat, r[7])]] if rs},
               "bycourse": bycourse(recs, last),
               "fst": f_state(recs, dt.datetime.now(JST).date()),
+              # SGの節(2023/11以降): [場, 初日]。出目確率の「SG初出場」の補正に使う
+              "sg": sg_series(recs),
               # 5場それぞれを最後に走った日(初日の想定STの「久しぶりか」に使う)
               "lastv": {c: max(r[0] for r in recs if r[1] == c).isoformat() for c in VENUES if any(r[1] == c for r in recs)},
               "kim": {"c1": {"n": kc[regno][0][0], "rate": shrink(kc[regno][0], g1)},
