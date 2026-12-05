@@ -1,0 +1,38 @@
+name: b_old
+
+# 古い番組表(全24場)を指定した日だけ取る。分析用(data/raw_old/B)。
+# 2020〜2022年のグランプリ節(優勝戦までの6日間)。このファイルを書き換えて push すると動く。
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/b_old.yml"]
+  workflow_dispatch:
+    inputs:
+      dates:
+        default: "20201215-20201220,20211214-20211219,20221213-20221218"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: b_old
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: which 7z || sudo apt-get install -y p7zip-full
+      - run: python -u scripts/k_old.py --kind B --dates "${{ inputs.dates || '20201215-20201220,20211214-20211219,20221213-20221218' }}" --workers 3 --max-minutes 20
+      - name: 保存
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/raw_old
+          git commit -q -m "古い番組表(グランプリ節) $(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M')" || exit 0
+          for i in 1 2 3; do git pull --rebase -q && git push -q && break; sleep 10; done
