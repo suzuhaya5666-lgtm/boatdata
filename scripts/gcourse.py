@@ -27,6 +27,11 @@ SKIP = ("02", "03")   # 戸田・江戸川は水面が特殊なので使わな�
 def load_rows():
     """K成績ファイル(2020年〜、全場)から (日付文字列, 登番, コース, 着, SG・G1なら1)"""
     G = load_grades()
+    try:   # 女子選手(SGの日でも全員女子のレースはG2レディースCCなので、SG・G1に数えない)
+        with open(os.path.join(DATA, "model", "female.json"), encoding="utf-8") as fh:
+            fem = set(json.load(fh))
+    except Exception:
+        fem = set()
     rows = []
     files = sorted(glob.glob(os.path.join(DATA, "raw_old", "K", "*", "*.gz")) +
                    glob.glob(os.path.join(DATA, "raw", "K", "*", "*.all.txt.gz")))
@@ -52,10 +57,14 @@ def load_rows():
             except Exception:
                 continue
             for r in res.values():
-                for e in (r.get("entries") or {}).values():
+                es = list((r.get("entries") or {}).values())
+                rsg = sg
+                if sg and g == "SG" and fem and es and all(e.get("regno") in fem for e in es if e.get("regno")):
+                    rsg = 0
+                for e in es:
                     c, p = e.get("course"), e.get("place")
                     if e.get("regno") and c and 1 <= c <= 6 and p:
-                        rows.append((ds, e["regno"], c, p, sg))
+                        rows.append((ds, e["regno"], c, p, rsg))
     return rows
 
 

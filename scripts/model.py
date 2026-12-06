@@ -23,7 +23,7 @@ from scipy.optimize import minimize
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from collect import DATA, JST, VENUES  # noqa: E402
-from stats import f_period, grade_cat, load_races, started  # noqa: E402
+from stats import f_period, grade_cat, lady_cc, load_races, started  # noqa: E402
 import gcourse  # noqa: E402
 GIDX = {}
 T0 = time.time()
@@ -207,6 +207,8 @@ def build():
         if day >= first + dt.timedelta(days=WARMUP_DAYS):
             for _, code, race, ents in by_day[day]:
                 courses = {e["course"]: e for e in ents}
+                _g = grades.get((code, day.isoformat()))
+                rcat = "women" if grade_cat(_g) == "sgg1" and lady_cc(_g, race) else grade_cat(_g)   # 全員女子ならG2レディースCC
                 if code not in VENUES or sorted(courses) != [1, 2, 3, 4, 5, 6]:
                     continue
                 if any(e["course"] != e["boat"] for e in ents):  # 前付けなど枠なりでないレースは学習に使わない
@@ -243,7 +245,7 @@ def build():
                         [setsu_value(srec, code, e["regno"], day)] + before_feats(day, code, race["no"], e["boat"]) + [np.nan] + \
                         [1.0 if (b.get("branch") or e.get("branch")) == LOCAL_BRANCH.get(code) else 0.0] + [np.nan, np.nan] + [np.nan] * 4 + [np.nan, np.nan] + [0.0, 0.0, 0.0]
                 # SG・G1のレースだけ、その選手のSG・G1でのコース別成績(gcourse.py)。それ以外のレースは0
-                if grade_cat(grades.get((code, day.isoformat()))) == "sgg1":
+                if rcat == "sgg1":
                     for k in range(1, 7):
                         g3 = gcourse.feature(GIDX, courses[k]["regno"], k, day)
                         f[k, 24:27] = g3 if g3 else np.nan
@@ -252,7 +254,7 @@ def build():
                     f[1:, 27 + VCODES.index(code)] = f[1:, 0]
                 # 一般戦(SG・G1以外)で、B級なのにA級全員より展示タイムが速い選手の印
                 f[1:, B_FAST] = 0.0
-                if grade_cat(grades.get((code, day.isoformat()))) != "sgg1":
+                if rcat != "sgg1":
                     a_ex = [f[k, 0] for k in range(1, 7) if f[k, 4] >= CLS["A2"] and not np.isnan(f[k, 0])]
                     if a_ex:
                         for k in range(1, 7):
@@ -272,7 +274,7 @@ def build():
                                 {k: courses[k].get("motor_no") for k in range(1, 7)}))
                 H.append(any(e.get("nat_win") is not None for e in de.values()))  # 出走表(勝率など)があるレースか
                 V.append(VENUE_IDX[code])
-                S.append(grade_cat(grades.get((code, day.isoformat()))) == "sgg1")
+                S.append(rcat == "sgg1")
                 KD.append(race_kind(race.get("name")))
                 kr = np.zeros((7, 3))
                 a = klost[courses[1]["regno"]]

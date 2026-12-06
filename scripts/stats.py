@@ -47,6 +47,29 @@ def grade_cat(g):
     return "ippan"
 
 
+def female_list():
+    """女子選手の登番(female.py が作る data/model/female.json)。無ければ空"""
+    try:
+        with open(os.path.join(DATA, "model", "female.json"), encoding="utf-8") as f:
+            return set(json.load(f))
+    except Exception:
+        return set()
+
+
+FEMALE = None
+
+
+def lady_cc(g, race):
+    """SGの日でも、出走が全員女子のレースは同じ節のG2レディースCC(SGに女子6人のレースは無い)"""
+    global FEMALE
+    if not g or g.get("grade") != "SG":
+        return False
+    if FEMALE is None:
+        FEMALE = female_list()
+    regs = [e.get("regno") for e in race["entries"].values() if e.get("regno")]
+    return bool(FEMALE) and bool(regs) and all(r in FEMALE for r in regs)
+
+
 def load_races():
     """(日付, 場コード, レース) を全期間ぶん返す。"""
     for p in sorted(glob.glob(os.path.join(DATA, "raw", "K", "*", "k*.txt*"))):
@@ -344,6 +367,8 @@ def main():
             continue
         g = grades.get((code, date.isoformat()))
         cat = grade_cat(g)
+        if cat == "sgg1" and lady_cc(g, race):
+            cat = "women"
         races.append((date, code, race, ents, cat))
     first = min(r[0] for r in races)
     last = max(r[0] for r in races)
@@ -431,10 +456,8 @@ def main():
 
     def sg_series(recs):
         ser = []
-        # 女子選手の、SGと同じ節のG2レディースチャレンジカップは除く(女子戦と区別できないので、女子選手はタイトルにレディースがある節を数えない)
-        fem = any(r[7] == "women" for r in recs)
-        for d, c in sorted({(r[0], r[1]) for r in recs if (r[1], r[0].isoformat()) in grades
-                            and not (fem and "レディース" in grades[(r[1], r[0].isoformat())])}):
+        # SGの日でも全員女子のレース(G2レディースCC)は女子戦扱いなので数えない
+        for d, c in sorted({(r[0], r[1]) for r in recs if (r[1], r[0].isoformat()) in grades and r[7] == "sgg1"}):
             if ser and ser[-1][0] == c and (d - ser[-1][2]).days <= 3:
                 ser[-1][2] = d
             else:

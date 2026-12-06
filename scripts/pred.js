@@ -21,7 +21,7 @@ function pick(name) {
   const e = html.indexOf("\n}", start);
   return html.slice(start, html.indexOf("\n", e + 1));
 }
-const NAMES = ["ZERO", "CLS_NUM", "demeQ", "demeAdjust", "featGroups", "defaultMask", "raceKind", "biasFor", "demeTri", "ARE", "WIND", "areWind", "areOf",
+const NAMES = ["ZERO", "CLS_NUM", "demeQ", "demeAdjust", "featGroups", "defaultMask", "raceKind", "ladyCC", "biasFor", "demeTri", "ARE", "WIND", "areWind", "areOf",
   // 勝負駆けの補正(節間の得点率から条件を出す)
   "PTS_TBL", "ptsKind", "wCmp", "addDay", "dayPath", "isPrelimDay", "prelimRaces", "raceOutcome", "seriesPoints", "borderOthers", "statusText",
   "KAKE_ADJ", "SG_FIRST", "sgFirstCourses", "kakeRules", "kakeTri", "kakeLabels", "kakeByCourse", "isPrelimFinal", "kakeConds",

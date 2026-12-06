@@ -2816,7 +2816,7 @@ function demeAdjust(q, order, ents, racers, bi, model, race) {
     }
     if (f === "sg_c1" || f === "sg_c2" || f === "sg_c3") {  // SG・G1のレースだけ: SG・G1でのコース別 1着・2連対・3連対率(×10)
       const g = state.day?.venues?.[race?._v || state.venue]?.grade;
-      if (g !== "SG" && g !== "G1") return 0;
+      if ((g !== "SG" && g !== "G1") || ladyCC(g, ents, model.female)) return 0;
       const x = globalThis.GCOURSE?.racers?.[e.regno]?.[String(k)];
       return x ? x[Number(f.slice(-1)) - 1] : null;
     }
@@ -2931,7 +2931,7 @@ function demeAdjust(q, order, ents, racers, bi, model, race) {
     it.s != null ? (SZ ? SM.coef[j][it.s] * SZ[k][it.s] : 0) : model.coef[j][it.i + 1] * Z[k][it.i]));
   for (let j = 0; j < 3; j++) {
     const c = model.coef[j];
-    const cb = biasFor(model.cbias?.[j], race);
+    const cb = biasFor(model.cbias?.[j], race, model.female);
     const sc = [1, 2, 3, 4, 5, 6].map((k) => c[0] * Math.log(q[k][j]) + Z[k].reduce((a, z, i) => a + c[i + 1] * z, 0) + cb[k]
       + (SZ ? SZ[k].reduce((a, z, fi) => a + SM.coef[j][fi] * z, 0) : 0));
     const mx = Math.max(...sc);
@@ -3033,13 +3033,21 @@ function raceKind(name) {
   if (["選抜", "特選", "特賞", "ドリーム"].some((x) => name.includes(x))) return "選抜・特選";
   return null;
 }
-function biasFor(cb, race) {
+// SGの日でも、出走が全員女子のレースは同じ節のG2レディースCC(SGに女子6人のレースは無い)
+function ladyCC(g, entries, fem) {
+  if (g !== "SG" || !fem?.length) return false;
+  const es = Object.values(entries || {}).filter((e) => e?.regno);
+  if (!es.length) return false;
+  const fs = new Set(fem);
+  return es.every((e) => fs.has(e.regno));
+}
+function biasFor(cb, race, fem) {
   if (!cb) return [0, 0, 0, 0, 0, 0, 0];
   if (Array.isArray(cb)) return cb;
   const vc = race?._v || state.venue;
   const vb = cb.venues?.[vc] || [0, 0, 0, 0, 0, 0, 0];
   const g = state.day?.venues?.[vc]?.grade;
-  const sg = g === "SG" || g === "G1";
+  const sg = (g === "SG" || g === "G1") && !ladyCC(g, race?.entries, fem);
   const kd = race ? cb.kinds?.[raceKind(race.name)] : null;
   return vb.map((x, k) => x + (sg ? cb.sgg1?.[k] || 0 : 0) + (kd ? kd[k] || 0 : 0));
 }
@@ -3649,7 +3657,7 @@ function coefTable(model, race) {
   return `<div class="tbl"><table class="wt"><thead><tr><th>材料</th><th>1着</th><th>2着</th><th>3着</th></tr></thead><tbody>
     <tr><td style="text-align:left">コース別成績の確率</td>${[0, 1, 2].map((j) => `<td>${model.coef[j][0].toFixed(2)}</td>`).join("")}</tr>${rows}
     ${model.cbias ? [1, 2, 3, 4, 5, 6].map((k) => `<tr><td style="text-align:left">${k}コースの補正</td>${[0, 1, 2].map((j) => {
-      const c = biasFor(model.cbias[j], race)[k];
+      const c = biasFor(model.cbias[j], race, model.female)[k];
       return `<td style="background:rgba(${c < 0 ? "21,101,192" : "232,89,12"},${Math.min(Math.abs(c) / 0.9, 1) * 0.5})">${c > 0 ? "+" : ""}${c.toFixed(2)}</td>`;
     }).join("")}</tr>`).join("") : ""}</tbody></table></div>
     <div class="note">材料の数字は、レース内で平均より1目盛り(標準的なばらつき)上のときの効き。＋は上の着に来やすく、−は来にくい。展示タイムと平均STは小さいほど良いので−が「効いている」向きです。</div>`;
