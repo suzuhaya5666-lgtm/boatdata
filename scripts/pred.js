@@ -343,6 +343,8 @@ function predict(code, race, bi, od, kake, sw = 0) {
     ana12x: hasOdds ? ana12x(tri, o3, win[String(order[1])] || 0, code) : null,
     axev: hasOdds ? axisEv(tri, o3, String(order[1]), Object.fromEntries([1, 2, 3, 4, 5, 6].map((c) => [String(order[c]), (adj.q[c]?.[1] || 0) + (adj.q[c]?.[2] || 0)]))) : null,
     axmk: hasOdds ? axisMarket(tri, o3, order, adj.q, ents, state.day?.venues?.[code]?.grade, Object.fromEntries([1, 2, 3, 4, 5, 6].map((c) => [String(order[c]), (adj.q[c]?.[1] || 0) + (adj.q[c]?.[2] || 0)]))) : null,
+    // グランプリのトライアル(1st・2nd)だけ: 1コース頭・2〜4コースで2・3着の6点(3連単)
+    trial: /トライアル/.test(race?.name || "") ? [2, 3, 4].flatMap((a) => [2, 3, 4].filter((b) => b !== a).map((b) => `${order[1]}-${order[a]}-${order[b]}`)) : null,
     ex3: ex3(tri, exs, o3, o2),
     ...(blendBets(tri, o3, o2) || {}),
     // 2連複(本命寄りの出目確率): 確率上位3つと、その中で期待値が一番高い目(1.3以上なら買い)
