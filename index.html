@@ -1815,6 +1815,38 @@ async function fetchNow(kind, venue, no, hd, btn, check) {
   return null;
 }
 
+// ---------------------------------------------------------------- 自分のスリット予想の保存(slitpick.yml → data/slitpick/YYYYMMDD.json)
+// 選んだ形はこの端末(localStorage)にも覚える。保存は取得ボタンと同じトークンで GitHub Actions を動かす
+const slitLocal = (key) => { try { const x = JSON.parse(store.get("slit:" + key) || "null"); return x && Array.isArray(x.lv) ? x : null; } catch (e) { return null; } };
+const slitLocalSet = (key, s) => store.set("slit:" + key, JSON.stringify(s || null));
+const slitPickCache = {};
+async function slitPickDay(hd, fresh) {
+  const c = slitPickCache[hd];
+  if (c && !fresh && Date.now() - c.t < 60000) return c.d;
+  const d = await fetch(`${RAW}data/slitpick/${hd}.json${fresh ? `?t=${Date.now()}` : ""}`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  slitPickCache[hd] = { t: Date.now(), d };
+  return d;
+}
+const slitPickLast = (list) => { const x = (list || []).at(-1); return x && !x.cancel ? x : null; };
+const todayHd = () => { const d = new Date(Date.now() + 9 * 3600e3); return d.toISOString().slice(0, 10).replace(/-/g, ""); };
+const nowHm = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(11, 16);
+async function slitPickSend(hd, venue, no, lvTxt, w, phase, say) {
+  const token = ghToken(true);
+  if (!token) { say("トークンがないので保存できません"); return false; }
+  const at = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 19) + "+09:00";
+  say("保存を依頼中…");
+  try {
+    const r = await fetch("https://api.github.com/repos/suzuhaya5666-lgtm/boatdata/actions/workflows/slitpick.yml/dispatches", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
+      body: JSON.stringify({ ref: "main", inputs: { date: hd, venue, race: String(no), lv: lvTxt, w: String(w), phase, at } }),
+    });
+    if (r.status === 401 || r.status === 403 || r.status === 404) { store.set(TOKEN_KEY, ""); say("トークンが使えません（もう一度押して入れ直し）"); return false; }
+    if (!r.ok) { say(`依頼に失敗（${r.status}）`); return false; }
+  } catch (e) { say("依頼に失敗（通信）"); return false; }
+  return true;
+}
+
 // 節間のまとめ(data/series): 節間成績(5場)と、蒲郡の節間平均の展示・オリ展(展示前だけ)。直前情報に series として添える
 async function withSeries(bi, hd, venue) {
   const sp = `data/series/${hd}/${venue}.json`;  // 毎朝作るので、ページの公開を待たずリポジトリから直接読む
@@ -3171,6 +3203,15 @@ async function drawDemeTab(v, race, keepPos) {
   if (kakeL.length) adj.used.push("勝負駆け");
   const slitTab = await cached("data/model/slit_table.json").catch(() => null);
   state.slits = state.slits || {};
+  // 自分のスリット予想: この端末に覚えたもの → なければ保存済み(data/slitpick)の最後の形を読み込む
+  const slitPicks = await slitPickDay(hd);
+  const slitSaved = slitPickLast(slitPicks?.[`${state.venue}_${race.no}`]);
+  const slitPickStat = await cached("data/stats/slitpick.json").catch(() => null);
+  if (!state.slits[key]) {
+    const loc = slitLocal(key);
+    if (loc) state.slits[key] = loc;
+    else if (slitSaved?.lv) state.slits[key] = { on: true, lv: [...slitSaved.lv], w: slitSaved.w };
+  }
   const slitM = state.slits[key], slitUse = human ? slitM : null;
   state.kims = state.kims || {};
   const kimSc = state.kims[key], kimUse = human ? kimSc : null;
@@ -3211,6 +3252,18 @@ async function drawDemeTab(v, race, keepPos) {
     }
     return kimAlign(out, triAll);   // コースごとの合計を出目確率の1着率(補正込み)にそろえる
   })();
+  // 自分のスリット予想の保存の状態と「この形を保存」ボタン
+  const slitSaveBox = (lv, w) => {
+    const sv = slitSaved, st = state.slitSaving?.[key];
+    const same = sv?.lv && sv.lv.join(",") === lv.join(",") && Number(sv.w) === Number(w);
+    const hm = (t) => (t || "").slice(11, 16);
+    const late = race.deadline && hd === todayHd() && nowHm() >= race.deadline;
+    const msg = st ? esc(st) : sv?.lv ? (same ? `保存済み（${hm(sv.at)}${sv.phase === "post" ? "・展示後" : sv.phase === "pre" ? "・展示前" : ""}）` : `保存済み（${hm(sv.at)}）と形か自信度が違います`) : "まだ保存していません";
+    return `<div class="meta" style="margin-top:8px;align-items:center"><button class="pill2 ${same ? "" : "on"}" id="saveSlit">この形を保存</button>${sv?.lv ? '<button class="pill2" id="cancelSlit">保存を取り消す</button>' : ""}<span class="sub">${msg}</span></div>
+      ${late ? '<div class="note">締切を過ぎています。締切後の保存は集計に使いません。</div>' : ""}
+      ${(() => { const a = slitPickStat?.by_phase?.all; if (!a?.races) return ""; const k = a.kim4_pick;
+        return `<div class="note">これまでの自分の読み ${a.races}レース: 1〜4コースの形がぴったり当たり ${a.exact4}%（全部並びと読んだ場合 ${a.flat4}%）。${k?.races ? `4の差し・まくり差しが決まりやすい形を読んだ ${k.races}レースで、実際にその形 ${k.shape_hit}%・4の差し系の勝ち ${k.kim4_win}%（読んだ全レースでは ${a.kim4_all}%）。` : ""}</div>`; })()}`;
+  };
   // スリット予想のカード: 自動(想定STから) / 自分で各コースの段階を選ぶ
   const slitCard = () => {
     if (!slitTab) return "";
@@ -3261,7 +3314,8 @@ async function drawDemeTab(v, race, keepPos) {
       ${soroiBox}
       <div class="tbl"><table class="cmp"><thead><tr><th>コース</th><th>スタート</th><th>その形の1着率</th></tr></thead><tbody>${rows}</tbody></table></div>
       <div class="pills" style="margin-top:8px"><span class="sub">自信度（重み）</span>${[[0.5, "0.5"], [1, "1"], [2, "2"], [3, "3"], [4, "4"], [5, "5"]].map(([x, l]) => `<button class="pill2 ${w === x ? "on" : ""}" data-slw="${x}">${l}</button>`).join("")}</div>
-      <div class="note">のぞく・凹むは6艇のSTの真ん中との差で、並びは0.05秒未満、のぞく・凹むは半艇身（0.05〜0.10秒）、大は1艇身以上。形ごとの過去の1着率（2023/11〜・${slitTab.races.toLocaleString()}レース）÷全体の1着率を、出目確率の1着に掛けています（重み1.0でそのまま、0.5で半分）。2・3着の並びと予想決まり手も、その形での過去の並び・決まり手（例: 2凹むで3コースが勝つときはまくり差し64%、1・2凹むならまくり72%）に寄せています。自信度は1着に掛ける強さ（重み）。過去データで本当の形がわかっていた場合、回収率が一番良かったのは、本命・2連単・1位固定系で2〜3、穴・穴12点・絞り込みで2〜3、2連複・3連複で1（4・5は強すぎて下がり始める）。1着の的中だけなら1が一番。読みに自信がないときは0.5か1に。2・3着の並びと予想決まり手への寄せは、自信度を上げても重み1までにしています。この予想は保存されず、集計用の予想にも入りません。</div>
+      <div class="note">のぞく・凹むは6艇のSTの真ん中との差で、並びは0.05秒未満、のぞく・凹むは半艇身（0.05〜0.10秒）、大は1艇身以上。形ごとの過去の1着率（2023/11〜・${slitTab.races.toLocaleString()}レース）÷全体の1着率を、出目確率の1着に掛けています（重み1.0でそのまま、0.5で半分）。2・3着の並びと予想決まり手も、その形での過去の並び・決まり手（例: 2凹むで3コースが勝つときはまくり差し64%、1・2凹むならまくり72%）に寄せています。自信度は1着に掛ける強さ（重み）。過去データで本当の形がわかっていた場合、回収率が一番良かったのは、本命・2連単・1位固定系で2〜3、穴・穴12点・絞り込みで2〜3、2連複・3連複で1（4・5は強すぎて下がり始める）。1着の的中だけなら1が一番。読みに自信がないときは0.5か1に。2・3着の並びと予想決まり手への寄せは、自信度を上げても重み1までにしています。選んだ形はこの端末に覚えます。「この形を保存」を押すと、締切前の読みとして記録し、レース後の本番STと照らして読みの当たり方を集計します（集計用の予想の買い目は変わりません）。</div>
+      ${slitSaveBox(lv, w)}
       ${warnNote}
       <button class="pill2" id="resetSlit" style="margin-top:8px">全艇並びに戻す</button></div>`;
   };
@@ -3570,13 +3624,36 @@ async function drawDemeTab(v, race, keepPos) {
   if (rey) rey.onclick = () => { delete state.eyes[key]; delete state.nobis[key]; drawDemeTab(v, race, true); };
   // スリット予想
   const slitOf = () => (state.slits[key] ||= { on: false, lv: [0, 0, 0, 0, 0, 0], w: 0.5 });
-  $("view-race").querySelectorAll("[data-slmode]").forEach((b) => b.onclick = () => { slitOf().on = b.dataset.slmode === "manual"; drawDemeTab(v, race, true); });
+  const slitRedraw = () => { slitLocalSet(key, state.slits[key]); drawDemeTab(v, race, true); };
+  $("view-race").querySelectorAll("[data-slmode]").forEach((b) => b.onclick = () => { slitOf().on = b.dataset.slmode === "manual"; slitRedraw(); });
   $("view-race").querySelectorAll("[data-slv]").forEach((b) => b.onclick = () => {
-    const [c, x] = b.dataset.slv.split(":").map(Number); slitOf().lv[c - 1] = x; drawDemeTab(v, race, true);
+    const [c, x] = b.dataset.slv.split(":").map(Number); slitOf().lv[c - 1] = x; slitRedraw();
   });
-  $("view-race").querySelectorAll("[data-slw]").forEach((b) => b.onclick = () => { slitOf().w = Number(b.dataset.slw); drawDemeTab(v, race, true); });
+  $("view-race").querySelectorAll("[data-slw]").forEach((b) => b.onclick = () => { slitOf().w = Number(b.dataset.slw); slitRedraw(); });
   const rsl = $("resetSlit");
-  if (rsl) rsl.onclick = () => { slitOf().lv = [0, 0, 0, 0, 0, 0]; drawDemeTab(v, race, true); };
+  if (rsl) rsl.onclick = () => { slitOf().lv = [0, 0, 0, 0, 0, 0]; slitRedraw(); };
+  const svs = $("saveSlit"), cns = $("cancelSlit");
+  const slitSend = async (lvTxt, w) => {
+    state.slitSaving = state.slitSaving || {};
+    const show = (t) => { const m = $("saveSlit")?.parentElement?.querySelector(".sub"); if (m) m.textContent = t; };
+    const say = (t) => { state.slitSaving[key] = t; show(t); };
+    const end = (t) => { delete state.slitSaving[key]; show(t); };   // 最後の知らせは覚えない(開き直したら保存の状態に戻る)
+    const ok = await slitPickSend(hd, state.venue, race.no, lvTxt, w, hasExh ? "post" : "pre", end);
+    if (ok) {
+      say("保存を依頼しました。反映を確認中…");
+      const want = lvTxt;
+      const t0 = Date.now();
+      while (Date.now() - t0 < 120000) {
+        await new Promise((r) => setTimeout(r, 8000));
+        const last = slitPickLast((await slitPickDay(hd, true))?.[`${state.venue}_${race.no}`]);
+        if ((last?.lv?.join(",") || "") === want) { delete state.slitSaving[key]; if (state.dtab === "deme" && `${state.date}_${state.venue}_${state.race}` === key) drawDemeTab(v, race, true); return; }
+        say(`保存中… ${Math.round((Date.now() - t0) / 1000)}秒`);
+      }
+      end("まだ反映されていません（少し待って開き直すと出ます）");
+    }
+  };
+  if (svs) svs.onclick = () => { const s0 = slitOf(); s0.on = true; slitLocalSet(key, s0); slitSend(s0.lv.join(","), s0.w); };
+  if (cns) cns.onclick = () => slitSend("", 0);
   const rb = $("resetOrder");
   if (rb) rb.onclick = () => { delete state.orders[key]; state.pick = null; drawDemeTab(v, race, true); };
 }

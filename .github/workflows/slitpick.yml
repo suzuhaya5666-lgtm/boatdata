@@ -1,0 +1,63 @@
+name: slitpick
+
+# 画面の「スリット予想（自分で予想する）」の「この形を保存」から呼ばれる。選んだ形を data/slitpick に足す。
+run-name: "スリット予想 ${{ inputs.date }} ${{ inputs.venue }} ${{ inputs.race }}R"
+
+on:
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "日付 YYYYMMDD"
+        required: true
+      venue:
+        description: "場コード(07 など)"
+        required: true
+      race:
+        description: "レース番号"
+        required: true
+      lv:
+        description: "1〜6コースの段階(-2〜2)をカンマ区切り。空なら取り消し"
+        required: false
+        default: ""
+      w:
+        description: "自信度(重み)"
+        required: false
+        default: "1"
+      phase:
+        description: "pre(展示前) / post(展示後)"
+        required: false
+        default: ""
+      at:
+        description: "画面で保存を押した時刻"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: slitpick
+  cancel-in-progress: false
+
+jobs:
+  save:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 保存
+        env:
+          D: ${{ inputs.date }}
+          VENUE: ${{ inputs.venue }}
+          RACE: ${{ inputs.race }}
+          LV: ${{ inputs.lv }}
+          W: ${{ inputs.w }}
+          PHASE: ${{ inputs.phase }}
+          AT: ${{ inputs.at }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python -u scripts/slitpick.py --date "$D" --venue "$VENUE" --race "$RACE" --lv "$LV" --w "$W" --phase "$PHASE" --at "$AT"

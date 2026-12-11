@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""自分のスリット予想(data/slitpick)を、レース後の本番STの形と照らして集計する。
+
+・締切より前に押した保存の、最後のもの(取り消しなら数えない)をそのレースの読みにする
+  (画面で押した時刻 at が締切前で、こちらで書いた時刻 saved が at から15分以内のもの)
+・形はスリットの表(scripts/slit.py)と同じ: 6艇の本番STの真ん中との差で 0.05秒未満=並び、それより早い=のぞく、遅い=凹む
+  (大のぞく・大凹むは、のぞく・凹むとして数える)
+・比べる相手: 「全部並び」と読んだ場合
+・4コースの差し・まくり差しが決まりやすい形(1〜4コースの形で、過去の表で普段の2倍以上)を読んだときに、実際に4の差し系が決まったか
+
+  python scripts/slitpick_check.py   →  data/stats/slitpick.json
+"""
+import collections
+import glob
+import json
+import os
+import re
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA = os.path.join(ROOT, "data")
+OUT = os.path.join(DATA, "stats", "slitpick.json")
+
+
+def st_of(s):
+    if s is None or not re.fullmatch(r"0?\.\d\d", str(s)):
+        return None
+    return float(s)
+
+
+def shape_of(race):
+    by = {e.get("course"): e for e in race.get("entries") or []}
+    if sorted(k for k in by if k) != [1, 2, 3, 4, 5, 6]:
+        return None
+    st = {c: st_of(by[c].get("st")) for c in range(1, 7)}
+    if any(x is None for x in st.values()):
+        return None
+    s = sorted(st.values())
+    base = (s[2] + s[3]) / 2
+    return [0 if abs(st[c] - base) < 0.05 - 1e-9 else (-1 if st[c] < base else 1) for c in range(1, 7)]
+
+
+def kim4_shapes():
+    """1〜4コースの形ごとに、4コースの差し・まくり差しの勝ちが普段の2倍以上の形(40レース以上)"""
+    try:
+        with open(os.path.join(DATA, "model", "slit_table.json"), encoding="utf-8") as f:
+            t = json.load(f)
+    except (OSError, ValueError):
+        return set()
+    n, k = collections.Counter(), collections.Counter()
+    for s, v in t.get("shape", {}).items():
+        n[",".join(s.split(",")[:4])] += v[0]
+    for sk, v in t.get("kim", {}).items():
+        s, w = sk.split("|")
+        if w == "4":
+            k[",".join(s.split(",")[:4])] += v.get("差し", 0) + v.get("まくり差し", 0)
+    tot = sum(n.values())
+    base = sum(k.values()) / tot if tot else 0
+    return {s for s in n if n[s] >= 40 and k[s] / n[s] >= 2 * base}
+
+
+def main():
+    good = kim4_shapes()
+    rows = []
+    for f in sorted(glob.glob(os.path.join(DATA, "slitpick", "*.json"))):
+        hd = os.path.basename(f)[:8]
+        try:
+            with open(f, encoding="utf-8") as fp:
+                picks = json.load(fp)
+            with open(os.path.join(DATA, "races", hd[:4], f"{hd}.json"), encoding="utf-8") as fp:
+                day = json.load(fp)
+        except (OSError, ValueError):
+            continue
+        for key, hist in picks.items():
+            code, no = key.split("_")
+            race = day.get("venues", {}).get(code, {}).get("races", {}).get(str(int(no)))
+            if not race:
+                continue
+            dl = race.get("deadline") or "99:99"
+            ok = [h for h in hist if (h.get("at") or "")[11:16] < dl and (h.get("at") or "")[:10].replace("-", "") == hd]
+            ok = [h for h in ok if not h.get("saved") or h["saved"][:16] <= (h["at"][:11] + _plus(h["at"][11:16], 15))]
+            if not ok or ok[-1].get("cancel"):
+                continue
+            pick = ok[-1]
+            act = shape_of(race)
+            if act is None:
+                continue
+            p3 = [(x > 0) - (x < 0) for x in pick["lv"]]
+            win = next((e for e in race["entries"] if e.get("place") == 1), None)
+            kim = race.get("kimarite") or ""
+            rows.append({"date": hd, "venue": code, "race": int(no), "phase": pick.get("phase", ""), "w": pick.get("w"),
+                         "pick": p3, "act": act, "win_course": win.get("course") if win else None, "kimarite": kim,
+                         "good_pick": ",".join(map(str, p3[:4])) in good, "good_act": ",".join(map(str, act[:4])) in good})
+    out = {"races": len(rows), "by_phase": {}, "rows": rows[-500:]}
+    for ph in ("all", "pre", "post"):
+        rr = [r for r in rows if ph == "all" or r["phase"] == ph]
+        if not rr:
+            continue
+        n = len(rr)
+        exact4 = sum(r["pick"][:4] == r["act"][:4] for r in rr)
+        flat4 = sum(r["act"][:4] == [0, 0, 0, 0] for r in rr)
+        per = []
+        for c in range(6):
+            said = [r for r in rr if r["pick"][c] != 0]
+            per.append({"course": c + 1, "hit": round(sum(r["pick"][c] == r["act"][c] for r in rr) / n * 100, 1),
+                        "flat_hit": round(sum(r["act"][c] == 0 for r in rr) / n * 100, 1),
+                        "said": len(said), "said_hit": round(sum(r["pick"][c] == r["act"][c] for r in said) / len(said) * 100, 1) if said else None})
+        gp = [r for r in rr if r["good_pick"]]
+        k4 = lambda r: r["win_course"] == 4 and r["kimarite"] in ("差し", "まくり差し")
+        out["by_phase"][ph] = {
+            "races": n, "exact4": round(exact4 / n * 100, 1), "flat4": round(flat4 / n * 100, 1), "per_course": per,
+            "kim4_pick": {"races": len(gp), "shape_hit": round(sum(r["good_act"] for r in gp) / len(gp) * 100, 1) if gp else None,
+                          "kim4_win": round(sum(k4(r) for r in gp) / len(gp) * 100, 1) if gp else None},
+            "kim4_all": round(sum(k4(r) for r in rr) / n * 100, 1)}
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    with open(OUT, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
+    print(f"自分のスリット予想 {len(rows)}レース → {OUT}")
+
+
+def _plus(hm, minutes):
+    h, m = map(int, hm.split(":"))
+    t = h * 60 + m + minutes
+    return f"{min(t // 60, 23):02d}:{t % 60 if t // 60 < 24 else 59:02d}"
+
+
+if __name__ == "__main__":
+    main()

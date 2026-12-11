@@ -36,6 +36,7 @@ jobs:
           pip install --quiet numpy
           python scripts/stats.py
           python scripts/pnl.py
+          python scripts/slitpick_check.py
 
       - name: 公開するファイルをまとめる
         run: |
