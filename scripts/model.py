@@ -779,6 +779,23 @@ def pair_tables(p, Y, k=PAIR_K):
     return out
 
 
+def pair_pow(p, Y, t, grid=(1.0, 1.25, 1.5, 1.75, 2.0)):
+    """補正表を何乗すると一番当たるか(画面の「正確性重視」)。表はレース数の少ないマスを1倍に寄せるので弱めに出る。
+    2025/11〜で確かめたときは 1.5乗が一番(3連単の対数尤度 本命寄り(1乗) −3.7470 → −3.7431)。"""
+    ai = np.array([np.where((PERMS == y).all(1))[0][0] for y in Y])
+    w = np.ones(len(PERMS))
+    for (x, y), f in zip(PAIRS, t):
+        w = w * np.array(f)[PERMS[:, x] * 7 + PERMS[:, y]]
+    best = None
+    for g in grid:
+        q = p * w[None, :] ** g
+        q /= q.sum(1, keepdims=True)
+        ll = float(np.log(q[np.arange(len(q)), ai]).mean())
+        if best is None or ll > best[1]:
+            best = (g, ll)
+    return best[0]
+
+
 def predict_marg(LQ, Z, Y, V, S, KD, coefs, cbias, rows):
     """各コースの1〜3着の確率(3連単120通りから足し合わせ)。"""
     LQ, Z, V, S, KD = LQ[rows], Z[rows], V[rows], S[rows], KD[rows]
@@ -891,7 +908,8 @@ def main():
     feats_d = [i for g in range(ng) if default_mask >> g & 1 for i in GROUPS[g]]
     c_d, b_d = fit_logit(LQ_tr, Z, Y, V, S, KD, feats_d, bool(default_mask >> ng & 1), rows=tr)
     p_te = np.concatenate([predict_perm(LQ_tr, Z, V, S, KD, c_d, b_d, te[i:i + 4000]) for i in range(0, len(te), 4000)])
-    pair = {"k": PAIR_K, "pairs": PAIRS, "t": pair_tables(p_te, Y[te]), "races": int(len(te))}
+    pt = pair_tables(p_te, Y[te])
+    pair = {"k": PAIR_K, "pairs": PAIRS, "t": pt, "races": int(len(te)), "pow": pair_pow(p_te, Y[te], pt)}
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump({"month": f"{today:%Y-%m}", "m": M, "races": int(len(Y)),
