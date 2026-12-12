@@ -3045,6 +3045,38 @@ function atkTurnKim(pred, atk) {
   const sm = out.reduce((a, r) => a + r.p, 0);
   return out.map((r) => ({ ...r, p: r.p / sm }));
 }
+// 決まり手から組む出目(①): 1着の艇ごとに、予想決まり手(1着率にそろえたもの)の割合で展開を分け、
+// 展開ごとの2・3着の並びの当てはめ直し(data/model/kim_tri.json、実際/予想の比)を補正なしの出目にかけて足し合わせる。1着の確率はそのまま。
+// 検証(2025/10〜2026/12・22,053R): 3連単の対数尤度 正確性重視 −3.6391 → −3.6363。逃げ以外で決着したレースで +0.036、逃げで決着したレースで −0.022
+// → 攻めの展開に強いので、自分で攻め手(スタート・1マーク)を選んだときだけ使う
+const kimBuildOn = (atkOn, atkT, slitOn) => !slitOn && (atkOn || atkTurnOk(atkT));
+function kimBuildTri(tri, triRaw, kimP, kt) {
+  if (!kt?.r || !kimP || !tri?.length || !triRaw?.length) return tri;
+  const head = [0, 0, 0, 0, 0, 0, 0];
+  tri.forEach((t) => { head[t.c[0]] += t.p; });
+  const base = {};
+  triRaw.forEach((t) => { (base[t.c[0]] = base[t.c[0]] || {})[`${t.c[1]}-${t.c[2]}`] = t.p; });
+  const out = [];
+  for (let i = 1; i <= 6; i++) {
+    const b = base[i] || {}, bs = Object.values(b).reduce((x, y) => x + y, 0) || 1;
+    const ks = kimP.filter((r) => r.k === i && r.p > 0).map((r) => [r.t, r.p]);
+    ks.push(["その他", Math.max(head[i] - ks.reduce((x, y) => x + y[1], 0), 0)]);
+    const mix = {};
+    for (const [t, w] of ks) {
+      const R = kt.r[`${i}|${t}`];
+      if (!R || !(w > 0)) continue;
+      const v = {};
+      let z = 0;
+      for (const k in b) { v[k] = b[k] / bs * (R[k] ?? 1); z += v[k]; }
+      if (z > 0) for (const k in v) mix[k] = (mix[k] || 0) + w * v[k] / z;
+    }
+    let ms = Object.values(mix).reduce((x, y) => x + y, 0);
+    if (!(ms > 0)) { for (const k in b) mix[k] = b[k]; ms = bs; }
+    for (const k in mix) { const [x, y] = k.split("-").map(Number); out.push({ c: [i, x, y], p: head[i] * mix[k] / ms }); }
+  }
+  const sm = out.reduce((a, x) => a + x.p, 0) || 1;
+  return out.map((x) => ({ ...x, p: x.p / sm })).sort((x, y) => y.p - x.p);
+}
 // 1マークの攻め力の段(0〜8): 腕・モーター・展示・平均STの内との差 を、コースごとの3分の1でそれぞれ0〜2段にして足したもの(attack.json の turn)
 function turnLevel(am, k, arm, mo, ex, st) {
   const q = am?.turn?.[String(k)]?.q;
@@ -3212,10 +3244,16 @@ async function computeDeme(race, lean) {
   const atkH = hu && !slitH?.on ? state.atks?.[hk] : null, atkTab = atkH?.on ? await cached("data/model/attack.json").catch(() => null) : null, atkOn = atkOk(atkTab, atkH);
   const atkT = hu ? state.atks?.[hk] : null, atkTTab = atkTurnOk(atkT) ? await cached("data/model/kim_table.json").catch(() => null) : null;
   const tri = atkTurnTri(nobiTri(kimScenario(atkTriAdj(slitPairTri(slitApply(kakeTri(demeTri(eyeQ(adj.q, model, order, hu ? state.eyes?.[hk] : null), model, lean ?? leanOf()), kc), atkOn ? null : slitTab, order, racers, model, slitH, slitW, lean ?? leanOf()), slitTab, slitH), atkTab, atkH), kimTab, hu ? state.kims?.[hk] : null), kimTab, order, hu ? state.nobis?.[hk] : null), atkTTab, atkT)
-    .map((t) => ({ b: t.c.map((c) => order[c]), p: t.p }));
+  let triK = tri;
+  if (lean !== 0 && lean !== "0" && kimBuildOn(atkOn, atkT, slitH?.on)) {
+    const [kt, km] = await Promise.all([cached("data/model/kim_tri.json").catch(() => null), cached("data/model/kimarite.json").catch(() => null)]);
+    const pr = kt && km ? kimPredict(km, model, adj.Z, order, racers, ents[order[3]]?.class) : null;
+    if (pr) triK = kimBuildTri(tri, demeTri(eyeQ(adj.q, model, order, hu ? state.eyes?.[hk] : null), model, "0"), kimAlign(atkTurnKim(atkKimAdj(pr, atkTab, atkH), atkT), tri), kt);
+  }
+  const triB = triK.map((t) => ({ b: t.c.map((c) => order[c]), p: t.p }));
   const prob = {};  // 券種 -> {組番: 確率}
   const add = (bet, k, p) => { (prob[bet] = prob[bet] || {})[k] = (prob[bet][k] || 0) + p; };
-  tri.forEach(({ b, p }) => {
+  triB.forEach(({ b, p }) => {
     add("単勝", `${b[0]}`, p);
     add("複勝", `${b[0]}`, p); add("複勝", `${b[1]}`, p);  // 複勝は2着以内
     add("2連単", `${b[0]}-${b[1]}`, p);
@@ -3312,7 +3350,7 @@ async function drawDemeTab(v, race, keepPos) {
   const nobi = state.nobis[key] || {}, nobiOn = Object.values(nobi).some((x) => x), nobiUse = human ? nobi : null;
   const slitWarn = slitWarnOf(await cached("data/model/slit_warn.json").catch(() => null), order, racers, ents, bi);
   const atkTurnUse = human ? atkM : null;
-  const triAll = atkTurnTri(nobiTri(kimScenario(atkTriAdj(slitPairTri(slitApply(kakeTri(demeTri(q, model, lean), kakeC), atkOn ? null : slitTab, order, racers, model, slitUse, slitWarn, lean), slitTab, slitUse), atkTab, atkUse), kimTab, kimUse), kimTab, order, nobiUse), kimTab, atkTurnUse);
+  let triAll = atkTurnTri(nobiTri(kimScenario(atkTriAdj(slitPairTri(slitApply(kakeTri(demeTri(q, model, lean), kakeC), atkOn ? null : slitTab, order, racers, model, slitUse, slitWarn, lean), slitTab, slitUse), atkTab, atkUse), kimTab, kimUse), kimTab, order, nobiUse), kimTab, atkTurnUse);
   if (kimUse && kimTab) adj.used.push("決まり手補正");
   if (nobiOn && human) adj.used.push("伸び");
   const slitSt = slitStOf(order, racers, model);
@@ -3345,6 +3383,10 @@ async function drawDemeTab(v, race, keepPos) {
     }
     return kimAlign(out, triAll);   // コースごとの合計を出目確率の1着率(補正込み)にそろえる
   })();
+  // 自分で攻め手を選んだときは、決まり手から組む出目(①)に切り替える
+  const kimBuild = kimBuildOn(atkOn, atkTurnUse, slitUse?.on) ? await cached("data/model/kim_tri.json").catch(() => null) : null;
+  if (state.dtab !== "deme") return;
+  if (kimBuild && kimPredH) { triAll = kimBuildTri(triAll, demeTri(q, model, "0"), kimPredH, kimBuild); adj.used.push("決まり手から組む"); }
   // 攻め手予想のカード: 自動(表示だけ) と 自分で選ぶ攻め手(理由つきで保存できる)
   const atkAuto = attackPredict(atkTab, model, adj.Z, order, racers, state.venue, ents, bi);
   // 1マークの攻め手: 各艇の「差し・まくり・まくり差しで勝つ確率」(予想決まり手、出目の1着率にそろえたもの)、腕、条件(場ごとの偏差値)
@@ -3427,7 +3469,7 @@ async function drawDemeTab(v, race, keepPos) {
       ${late ? '<div class="note">締切を過ぎています。締切後の保存は集計に使いません。</div>' : ""}
       ${type === "start" ? stat : tstat}${atkNote}</div>`;
   };
-  const atkNote = `<div class="note">スタートの攻め手は、本番のスリットで、すぐ内の艇より0.05秒（半艇身）以上早く出た艇（2〜5コース。何艇かいれば内との差が一番大きい艇、いなければ「なし」）。自動の予想は過去${(atkTab?.races || 0).toLocaleString()}レースで作り、各コースの上位3%のレースで実際に攻め手になるのは30〜43%（普段9〜16%）。出目確率に入れても良くなる幅が小さいので表示だけです。<br>1マークの攻め手は、スタートが揃っても全速ターンで攻めて勝つ艇。「攻めて勝つ」は予想決まり手の差し・まくり・まくり差しの合計で、もう出目確率に入っています。腕は、スリットが内より出ていないレースでまくり・まくり差しで勝った割合（×は全体の何倍）。偏差値は場ごと（50が普通、高いほど速い）。攻め力は、腕・モーター・展示・平均STの内との差をそれぞれ3段（下・中・上）にして足した0〜8の段で、（ ）はその段の艇が過去に まくり・まくり差しで勝った割合（3コースなら段0で約2%、段8で約23%）。同じ「腕あり」でもモーターや展示しだいで段が変わります。今の予想もこの段に合わせてよく上がっていて（3コース 段8の予想23.8%・実際25.1%）、出目確率にはもう入っています。腕のある選手が攻めて勝つ割合は、展示・平均STが内より良いと約2倍、1コースが強い・SG・G1だと半分ほどになる（過去の集計。これらは出目確率にもう入っていて、上乗せの補正はしない）。<br>自分で選ぶと出目確率に寄せます（スタート: その攻め手のときの過去の1着・決まり手の割合、1マーク: その艇がその攻め方で勝つ確率に倍率）。保存すると、レース後に読みの当たり方を理由ごとにも集計します。</div>`;
+  const atkNote = `<div class="note">スタートの攻め手は、本番のスリットで、すぐ内の艇より0.05秒（半艇身）以上早く出た艇（2〜5コース。何艇かいれば内との差が一番大きい艇、いなければ「なし」）。自動の予想は過去${(atkTab?.races || 0).toLocaleString()}レースで作り、各コースの上位3%のレースで実際に攻め手になるのは30〜43%（普段9〜16%）。出目確率に入れても良くなる幅が小さいので表示だけです。<br>1マークの攻め手は、スタートが揃っても全速ターンで攻めて勝つ艇。「攻めて勝つ」は予想決まり手の差し・まくり・まくり差しの合計で、もう出目確率に入っています。腕は、スリットが内より出ていないレースでまくり・まくり差しで勝った割合（×は全体の何倍）。偏差値は場ごと（50が普通、高いほど速い）。攻め力は、腕・モーター・展示・平均STの内との差をそれぞれ3段（下・中・上）にして足した0〜8の段で、（ ）はその段の艇が過去に まくり・まくり差しで勝った割合（3コースなら段0で約2%、段8で約23%）。同じ「腕あり」でもモーターや展示しだいで段が変わります。今の予想もこの段に合わせてよく上がっていて（3コース 段8の予想23.8%・実際25.1%）、出目確率にはもう入っています。腕のある選手が攻めて勝つ割合は、展示・平均STが内より良いと約2倍、1コースが強い・SG・G1だと半分ほどになる（過去の集計。これらは出目確率にもう入っていて、上乗せの補正はしない）。<br>自分で選ぶと出目確率に寄せます（スタート: その攻め手のときの過去の1着・決まり手の割合、1マーク: その艇がその攻め方で勝つ確率に倍率）。攻め手を選ぶと、2・3着は「決まり手から組む」形に切り替わります（1着の艇×予想決まり手ごとに、その展開の過去の2・3着の並びで組み直して足し合わせる。逃げ以外で決まったレースで当たり方がはっきり良く、逃げで決まったレースでは正確性重視の方が良いので、攻めを読んだときだけ使う）。自分のスリット予想を使っているときは切り替えません。保存すると、レース後に読みの当たり方を理由ごとにも集計します。</div>`;
   // 自分のスリット予想の保存の状態と「この形を保存」ボタン
   const slitSaveBox = (lv, w) => {
     const sv = slitSaved, st = state.slitSaving?.[key];
