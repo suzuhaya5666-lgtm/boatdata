@@ -3212,6 +3212,7 @@ async function drawDemeTab(v, race, keepPos) {
     if (loc) state.slits[key] = loc;
     else if (slitSaved?.lv) state.slits[key] = { on: true, lv: [...slitSaved.lv], w: slitSaved.w };
   }
+  if (state.slits[key] && !(state.slits[key].w <= 1)) state.slits[key].w = 1;   // 自信度は ふつう0.5・自信あり1 の2つ(前に選んだ2〜5は1に)
   const slitM = state.slits[key], slitUse = human ? slitM : null;
   state.kims = state.kims || {};
   const kimSc = state.kims[key], kimUse = human ? kimSc : null;
@@ -3313,8 +3314,8 @@ async function drawDemeTab(v, race, keepPos) {
       ${manualPic}
       ${soroiBox}
       <div class="tbl"><table class="cmp"><thead><tr><th>コース</th><th>スタート</th><th>その形の1着率</th></tr></thead><tbody>${rows}</tbody></table></div>
-      <div class="pills" style="margin-top:8px"><span class="sub">自信度（重み）</span>${[[0.5, "0.5"], [1, "1"], [2, "2"], [3, "3"], [4, "4"], [5, "5"]].map(([x, l]) => `<button class="pill2 ${w === x ? "on" : ""}" data-slw="${x}">${l}</button>`).join("")}</div>
-      <div class="note">のぞく・凹むは6艇のSTの真ん中との差で、並びは0.05秒未満、のぞく・凹むは半艇身（0.05〜0.10秒）、大は1艇身以上。形ごとの過去の1着率（2023/11〜・${slitTab.races.toLocaleString()}レース）÷全体の1着率を、出目確率の1着に掛けています（重み1.0でそのまま、0.5で半分）。2・3着の並びと予想決まり手も、その形での過去の並び・決まり手（例: 2凹むで3コースが勝つときはまくり差し64%、1・2凹むならまくり72%）に寄せています。自信度は1着に掛ける強さ（重み）。過去データで本当の形がわかっていた場合、回収率が一番良かったのは、本命・2連単・1位固定系で2〜3、穴・穴12点・絞り込みで2〜3、2連複・3連複で1（4・5は強すぎて下がり始める）。1着の的中だけなら1が一番。読みに自信がないときは0.5か1に。2・3着の並びと予想決まり手への寄せは、自信度を上げても重み1までにしています。選んだ形はこの端末に覚えます。「この形を保存」を押すと、締切前の読みとして記録し、レース後の本番STと照らして読みの当たり方を集計します（集計用の予想の買い目は変わりません）。</div>
+      <div class="pills" style="margin-top:8px"><span class="sub">自信度</span>${[[0.5, "ふつう（重み0.5）"], [1, "自信あり（重み1）"]].map(([x, l]) => `<button class="pill2 ${w === x ? "on" : ""}" data-slw="${x}">${l}</button>`).join("")}</div>
+      <div class="note">のぞく・凹むは6艇のSTの真ん中との差で、並びは0.05秒未満、のぞく・凹むは半艇身（0.05〜0.10秒）、大は1艇身以上。形ごとの過去の1着率（2023/11〜・${slitTab.races.toLocaleString()}レース）÷全体の1着率を、出目確率の1着に掛けています（重み1.0でそのまま、0.5で半分）。2・3着の並びと予想決まり手も、その形での過去の並び・決まり手（例: 2凹むで3コースが勝つときはまくり差し64%、1・2凹むならまくり72%）に寄せています。自信度は掛ける強さ（重み）で、ふつう＝0.5、自信あり＝1。過去データでは、本当の形がわかっていても重み1が一番当たり、2以上は悪くなりました（1着・決まり手の当たり方）。読みが半分くらい当たる程度なら0.5、7割くらい当たる自信があるときに1が目安です。選んだ形はこの端末に覚えます。「この形を保存」を押すと、締切前の読みとして記録し、レース後の本番STと照らして読みの当たり方を集計します（集計用の予想の買い目は変わりません）。</div>
       ${slitSaveBox(lv, w)}
       ${warnNote}
       <button class="pill2" id="resetSlit" style="margin-top:8px">全艇並びに戻す</button></div>`;
