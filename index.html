@@ -2985,9 +2985,9 @@ function demeAdjust(q, order, ents, racers, bi, model, race) {
 }
 // 攻め手予想(scripts/attack.py → data/model/attack.json): スリットで、すぐ内の艇より0.05秒以上早く出る艇(2〜5コース、なければ「なし」)の確率。
 // 材料は各コースの艇のレース内のz(am.feats の順)と、2〜5コースの差し・まくり・まくり差し率、1コースのやられ率(attack.py の design と同じ並び)。
-// 検証(新しい4割): AUC 2コース0.69・3コース0.67・4コース0.67・5コース0.69。上位3%のレースで実際に攻め手になるのは30〜43%(普段9〜16%)。
+// 検証(新しい4割): AUC 2コース0.69・3コース0.68・4コース0.67・5コース0.70(のぞき・凹みの注意の材料を足して少し上がった)。上位3%のレースで実際に攻め手になるのは32〜44%(普段9〜16%)。
 // 出目確率に寄せても良くなる幅が小さい(1着 +0.0017)ので、自動の予想は表示だけ
-function attackPredict(am, model, Z, order, racers, venue) {
+function attackPredict(am, model, Z, order, racers, venue, ents, bi) {
   const a0 = am?.a?.[venue];
   if (!a0 || !am.coef || !Z) return null;
   const x = [];
@@ -2996,6 +2996,15 @@ function attackPredict(am, model, Z, order, racers, venue) {
   let li = 0;
   for (let k = 2; k <= 5; k++) for (let ti = 0; ti < 3; ti++, li++) { const r = rate(k, ti); x.push(r != null ? Math.log(r + 1e-3) - am.lr_mean[li] : 0); }
   for (let ti = 0; ti < 3; ti++, li++) { const r = rate(1, ti); x.push(r != null ? Math.log(r + 1e-3) - am.lr_mean[li] : 0); }
+  if (am.warn_mu) {   // のぞき・凹みの注意の材料: ばらつき・出遅れ率・そのコースの凹み率・節間のST差(slitWarnOf と同じ取り方)
+    const sr = bi?.series;
+    for (let k = 1; k <= 6; k++) {
+      const fs = racers[order[k]]?.fst, me = sr?.racers?.[ents?.[order[k]]?.regno];
+      const gap = me?.st != null && me.st_n >= 1 && sr.st_cnt >= 30 ? (me.st - sr.st_avg) * me.st_n / (me.st_n + 3) : am.warn_def[3];
+      const v = [fs?.stab?.[0] ?? am.warn_def[0], fs?.stab?.[1] ?? am.warn_def[1], fs?.lag?.[String(k)]?.[0] ?? am.warn_def[2], gap];
+      v.forEach((val, j) => { const i = (k - 1) * 4 + j; x.push((val - am.warn_mu[i]) / am.warn_sd[i]); });
+    }
+  }
   const sc = am.cls.map((_, j) => a0[j] + am.coef[j].reduce((t, b, i) => t + b * x[i], 0));
   const mx = Math.max(...sc), ex = sc.map((v) => Math.exp(v - mx)), sum = ex.reduce((t, v) => t + v, 0);
   const tot = am.count.reduce((t, v) => t + v, 0);
@@ -3337,7 +3346,7 @@ async function drawDemeTab(v, race, keepPos) {
     return kimAlign(out, triAll);   // コースごとの合計を出目確率の1着率(補正込み)にそろえる
   })();
   // 攻め手予想のカード: 自動(表示だけ) と 自分で選ぶ攻め手(理由つきで保存できる)
-  const atkAuto = attackPredict(atkTab, model, adj.Z, order, racers, state.venue);
+  const atkAuto = attackPredict(atkTab, model, adj.Z, order, racers, state.venue, ents, bi);
   // 1マークの攻め手: 各艇の「差し・まくり・まくり差しで勝つ確率」(予想決まり手、出目の1着率にそろえたもの)、腕、条件(場ごとの偏差値)
   const devOf = (k, f, lowBetter) => {
     const sd = atkTab?.zsd?.[state.venue]?.[f], fi = model.features.indexOf(f), z = adj.Z?.[k]?.[fi];

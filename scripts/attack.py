@@ -4,7 +4,8 @@
 攻め手: 本番のスリットで、すぐ内の艇より0.05秒以上早く出た艇(2〜5コース)。複数いれば内との差が一番大きい艇。いなければ「なし」。
   (ユーザーの見方: 人は「誰が攻めるか」から展開を考える。出目確率は強さは読めても、誰が攻め手になるかを捉えられていなかった)
 ・自動の予想: 攻め手(なし/2/3/4/5)の多項ロジット。材料は各コースの艇の材料(出目確率と同じレース内のz、20種)と、
-  2〜5コースの差し・まくり・まくり差し率、1コースのやられ率、場ごとの切片。画面(index.html の attackPredict)でも同じ並びで計算する
+  2〜5コースの差し・まくり・まくり差し率、1コースのやられ率、のぞき・凹みの注意の材料(ばらつき・出遅れ率・コース別の凹み率・節間のST差)、
+  場ごとの切片。画面(index.html の attackPredict)でも同じ並びで計算する
   検証(古い6割で学習・新しい4割 21,763R): 対数尤度 −1.395→−1.303、AUC なし0.61・2コース0.69・3コース0.67・4コース0.67・5コース0.69。
   各コースの上位3%のレースで実際に攻め手になるのは30〜43%(普段9〜16%)
 ・攻め手ごとの結果の表: 1着コースの比(rw)と、1着コースごとの決まり手の割合の比(rk)。少ないときは全体へ寄せる(rw 30R・rk 20R)
@@ -90,13 +91,90 @@ def labels(n):
     return atk
 
 
-def design(Z, KR, lr_mean=None):
+WARN_DEF = [0.063, 0.017, 0.15, 0.0]
+
+
+def warn_rows(n):
+    """のぞき・凹みの注意の材料を、行ごと・コースごとに「その日より前」だけで作る(画面は stats.py の fst.stab・fst.lag と series の節間ST)。
+    [ばらつき(直近60走のSTの標準偏差), 出遅れ率(中央値より0.11秒以上遅れ), そのコースの凹み率(直近30走で0.05秒以上遅れ),
+     節間の平均ST − 同じ日々の場全体の平均ST × 走数/(走数+3)]。足りないときは WARN_DEF
+    検証(新しい4割): 攻め手の対数尤度 −1.3045→−1.2995(+0.0050±0.0016、前後半とも)、AUC 0.003〜0.007 上がる"""
+    import collections
+    import statistics
+    want = collections.defaultdict(list)
+    for i, (code, day, no, _, _) in enumerate(m.ROWMETA):
+        want[(day, code, int(no))].append(i)
+    by_day = collections.defaultdict(list)
+    for d, c, r in m.load_races():
+        by_day[d].append((c, r, list(r["entries"].values())))
+    hist, chist = collections.defaultdict(list), collections.defaultdict(list)
+    vday, rday = collections.defaultdict(dict), collections.defaultdict(dict)
+    out = np.tile(np.array(WARN_DEF, float), (n, 7, 1))
+    for day in sorted(by_day):
+        for code, race, ents in by_day[day]:
+            idx = want.get((day, code, int(race["no"])))
+            if not idx:
+                continue
+            for e in ents:
+                c = e.get("course")
+                if c not in range(1, 7):
+                    continue
+                v = list(WARN_DEF)
+                h = hist[e["regno"]][-60:]
+                if len(h) >= 20:
+                    v[0] = statistics.pstdev([a for a, _ in h])
+                    v[1] = sum(b >= 0.11 - 1e-9 for _, b in h) / len(h)
+                ch = chist[(e["regno"], c)][-30:]
+                if len(ch) >= 10:
+                    v[2] = sum(b >= 0.05 - 1e-9 for b in ch) / len(ch)
+                rd, sdays, d0, miss = rday[(e["regno"], code)], [], day - dt.timedelta(days=1), 0
+                while miss <= 1 and (day - d0).days <= 8:
+                    if d0 in rd:
+                        sdays.append(d0)
+                        miss = 0
+                    else:
+                        miss += 1
+                    d0 -= dt.timedelta(days=1)
+                if sdays:
+                    n_me = sum(rd[x][1] for x in sdays)
+                    vs = [vday[code].get(x, [0, 0]) for x in sdays]
+                    n_v = sum(b for _, b in vs)
+                    if n_me >= 1 and n_v >= 30:
+                        v[3] = (sum(rd[x][0] for x in sdays) / n_me - sum(a for a, _ in vs) / n_v) * n_me / (n_me + 3)
+                for i in idx:
+                    out[i, c] = v
+        for code, race, ents in by_day[day]:
+            sts = {e.get("course"): st_of(e.get("st")) for e in ents}
+            for e in ents:
+                x = st_of(e.get("st"))
+                if x is not None:
+                    for dd in (vday[code].setdefault(day, [0.0, 0]), rday[(e["regno"], code)].setdefault(day, [0.0, 0])):
+                        dd[0] += x
+                        dd[1] += 1
+            if len(ents) != 6 or len(sts) != 6 or any(e.get("status") for e in ents) or any(v is None for v in sts.values()):
+                continue
+            s_ = sorted(sts.values())
+            med = (s_[2] + s_[3]) / 2
+            for e in ents:
+                x = st_of(e.get("st"))
+                hist[e["regno"]].append((x, x - med))
+                chist[(e["regno"], e["course"])].append(x - med)
+    return out
+
+
+def design(Z, KR, lr_mean=None, W=None, w_mu=None, w_sd=None):
     fi = [m.FEATURES.index(f) for f in FS]
     x = Z[:, 1:7][:, :, fi].reshape(len(Z), -1)
     lr = np.concatenate([np.log(KR[:, 2:6, :3] + 1e-3).reshape(len(Z), -1), np.log(KR[:, 1, :3] + 1e-3)], 1)
     if lr_mean is None:
         lr_mean = lr.mean(0)
-    return np.nan_to_num(np.concatenate([x, lr - lr_mean], 1)), lr_mean
+    cols = [x, lr - lr_mean]
+    if W is not None:   # のぞき・凹みの注意の材料(コース1〜6 × 4、学習側の平均・標準偏差でそろえる)
+        w = W[:, 1:7, :].reshape(len(Z), -1)
+        if w_mu is None:
+            w_mu, w_sd = w.mean(0), w.std(0) + 1e-9
+        cols.append((w - w_mu) / w_sd)
+    return np.nan_to_num(np.concatenate(cols, 1)), lr_mean, w_mu, w_sd
 
 
 def fit(X, y, v, nv):
@@ -232,7 +310,8 @@ def main():
     atk = labels(len(Y))
     rows = np.where(H & (atk >= 0))[0]
     print(f"攻め手のわかるレース {len(rows)}", {a: int((atk[rows] == a).sum()) for a in CL}, flush=True)
-    X, lr_mean = design(Z[rows], KR[rows])
+    W = warn_rows(len(Y))
+    X, lr_mean, w_mu, w_sd = design(Z[rows], KR[rows], W=W[rows])
     y = np.array([CL.index(a) for a in atk[rows]])
     nv = len(m.VCODES)
     A, B = fit(X, y, V[rows], nv)
@@ -246,6 +325,7 @@ def main():
     turn = turn_table(Z, V, Y, KY, rows, TV, zs)
     out = {"month": f"{dt.date.today():%Y-%m}", "from": str(first), "to": str(last), "races": int(len(rows)), "lead": LEAD,
            "cls": CL, "count": cnt, "feats": FS, "coef": B.T.round(5).tolist(), "lr_mean": lr_mean.round(5).tolist(),
+           "warn_def": WARN_DEF, "warn_mu": w_mu.round(5).tolist(), "warn_sd": w_sd.round(5).tolist(),
            "a": {code: A[vi].round(5).tolist() for vi, code in enumerate(m.VCODES)}, "rw": rw, "rk": rk,
            "zsd": zs, "turn": turn}
     os.makedirs(os.path.dirname(OUT), exist_ok=True)

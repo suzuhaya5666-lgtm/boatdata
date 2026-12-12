@@ -331,7 +331,7 @@ function predict(code, race, bi, od, kake, sw = 0, lean) {
   const fav = hasOdds ? Math.min(...Object.values(o3).filter((x) => x > 0)) : null;
   return {
     time: now, exh: !!bi?.start?.length, odds: od?.time || null, order: order.slice(1).join(""), used: adj.used,
-    atk: (() => { const x = attackPredict(ATK_MODEL, model, adj.Z, order, racers, code); return x ? x.map((r) => r4(r.p)) : null; })(),   // 攻め手の確率 [なし,2,3,4,5]
+    atk: (() => { const x = attackPredict(ATK_MODEL, model, adj.Z, order, racers, code, ents, bi); return x ? x.map((r) => r4(r.p)) : null; })(),   // 攻め手の確率 [なし,2,3,4,5]
     ...(Object.keys(kake || {}).length ? { kake, kakeAdj: kakeLabels(kc) } : {}),
     nige: r4(win[String(order[1])] || 0), win: Object.fromEntries(Object.entries(win).map(([b, p]) => [b, r4(p)])),
     top10: r4(a?.s ?? 0), are: a?.label || null, fav,
