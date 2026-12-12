@@ -126,7 +126,7 @@ def fit(X, y, v, nv):
     return A, B
 
 
-ZSD_FEATS = ["exh", "avg_st", "nat_win"]
+ZSD_FEATS = ["exh", "avg_st", "nat_win", "motor_2"]
 
 
 def zsd(Z, V, rows):
@@ -135,6 +135,71 @@ def zsd(Z, V, rows):
     for vi, code in enumerate(m.VCODES):
         r = rows[V[rows] == vi]
         out[code] = {f: round(float(np.std(Z[r][:, 1:7, m.FEATURES.index(f)])), 4) for f in ZSD_FEATS}
+    return out
+
+
+def arm_rows(n):
+    """行ごと・コースごとの腕(その日より前のレースだけで数える。stats.py の arm と同じ決め方、40走分を全体へ寄せる)"""
+    import collections
+    want = collections.defaultdict(list)
+    for i, (code, day, no, _, _) in enumerate(m.ROWMETA):
+        want[(day, code, int(no))].append(i)
+    by_day = collections.defaultdict(list)
+    for d, c, r in m.load_races():
+        by_day[d].append((c, r, [e for e in r["entries"].values() if m.started(e)]))
+    cnt = collections.defaultdict(lambda: [0, 0])
+    g = [0, 0]
+    TV = np.full((n, 7), np.nan)
+    for day in sorted(by_day):
+        for code, race, ents in by_day[day]:
+            idx = want.get((day, code, int(race["no"])))
+            if idx:
+                gp = g[1] / max(g[0], 1)
+                for e in ents:
+                    if 2 <= e["course"] <= 6:
+                        a = cnt[e["regno"]]
+                        for i in idx:
+                            TV[i, e["course"]] = (a[1] + 40 * gp) / (a[0] + 40)
+        for code, race, ents in by_day[day]:
+            if code == "02":
+                continue
+            cs = {e["course"]: e for e in ents}
+            if sorted(cs) != [1, 2, 3, 4, 5, 6]:
+                continue
+            st = {c: st_of(cs[c].get("st")) for c in cs}
+            if any(v is None for v in st.values()):
+                continue
+            w = next((e for e in ents if e.get("place") == 1), None)
+            km = race.get("kimarite")
+            for c in range(2, 7):
+                if st[c - 1] - st[c] < LEAD - 1e-9:
+                    x = int(w is cs[c] and km in ("まくり", "まくり差し"))
+                    cnt[cs[c]["regno"]][0] += 1
+                    cnt[cs[c]["regno"]][1] += x
+                    g[0] += 1
+                    g[1] += x
+    return TV
+
+
+def turn_table(Z, V, Y, KY, rows, TV, zs):
+    """1マークの攻め力の段(0〜8): 腕・モーター・展示・平均STの内との差 を、それぞれコースごとの3分の1で0・1・2段にして足したもの。
+    段ごとの、その艇が まくり・まくり差しで勝った割合(画面の「攻め力」の目安)。検証では今の予想も段に合わせてよく上がっていた
+    (3コース 段0 実際1.1%・予想2.0% 〜 段8 25.1%・23.8%)"""
+    out = {}
+    fi = {f: m.FEATURES.index(f) for f in ("exh", "avg_st", "motor_2")}
+    sd = {f: np.array([zs[c][f] for c in m.VCODES])[V[rows]] for f in ("exh", "avg_st", "motor_2")}
+    for c in range(2, 7):
+        z = Z[rows]
+        ex = -z[:, c, fi["exh"]] / sd["exh"] * 10
+        mo = z[:, c, fi["motor_2"]] / sd["motor_2"] * 10
+        st = (-z[:, c, fi["avg_st"]] + z[:, c - 1, fi["avg_st"]]) / sd["avg_st"] * 10
+        arm = TV[rows, c]
+        good = np.isfinite(arm)
+        q = {k: np.nanquantile(x[good], [1 / 3, 2 / 3]).round(4).tolist() for k, x in (("arm", arm), ("motor", mo), ("exh", ex), ("st", st))}
+        lv = sum(np.digitize(x, q[k]) for k, x in (("arm", arm), ("motor", mo), ("exh", ex), ("st", st)))
+        y = (Y[rows, 0] == c) & np.isin(KY[rows], [ai for ai, (k, t) in enumerate(m.KIM_ALT) if k == c and t in ("まくり", "まくり差し")])
+        out[str(c)] = {"q": q, "rate": [round(float(y[good & (lv == L)].mean()), 4) if (good & (lv == L)).sum() else None for L in range(9)],
+                       "n": [int((good & (lv == L)).sum()) for L in range(9)]}
     return out
 
 
@@ -176,10 +241,13 @@ def main():
     pr /= pr.sum(1, keepdims=True)
     print(f"学習の当てはまり 対数尤度 {np.log(pr[np.arange(len(y)), y]).mean():.4f}", flush=True)
     rw, rk, cnt = tables(atk, Y, KY, rows)
+    zs = zsd(Z, V, rows)
+    TV = arm_rows(len(Y))
+    turn = turn_table(Z, V, Y, KY, rows, TV, zs)
     out = {"month": f"{dt.date.today():%Y-%m}", "from": str(first), "to": str(last), "races": int(len(rows)), "lead": LEAD,
            "cls": CL, "count": cnt, "feats": FS, "coef": B.T.round(5).tolist(), "lr_mean": lr_mean.round(5).tolist(),
            "a": {code: A[vi].round(5).tolist() for vi, code in enumerate(m.VCODES)}, "rw": rw, "rk": rk,
-           "zsd": zsd(Z, V, rows)}
+           "zsd": zs, "turn": turn}
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
