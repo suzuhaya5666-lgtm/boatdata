@@ -126,6 +126,18 @@ def fit(X, y, v, nv):
     return A, B
 
 
+ZSD_FEATS = ["exh", "avg_st", "nat_win"]
+
+
+def zsd(Z, V, rows):
+    """場ごとの、レース内のz(材料のレース内の差)のばらつき。画面で偏差値 50 + 10 × z / ばらつき(展示・平均STは符号を逆に)を出すのに使う"""
+    out = {}
+    for vi, code in enumerate(m.VCODES):
+        r = rows[V[rows] == vi]
+        out[code] = {f: round(float(np.std(Z[r][:, 1:7, m.FEATURES.index(f)])), 4) for f in ZSD_FEATS}
+    return out
+
+
 def tables(atk, Y, KY, rows):
     yA = np.array([CL.index(a) for a in atk[rows]])
     yc = Y[rows, 0].astype(int) - 1
@@ -166,7 +178,8 @@ def main():
     rw, rk, cnt = tables(atk, Y, KY, rows)
     out = {"month": f"{dt.date.today():%Y-%m}", "from": str(first), "to": str(last), "races": int(len(rows)), "lead": LEAD,
            "cls": CL, "count": cnt, "feats": FS, "coef": B.T.round(5).tolist(), "lr_mean": lr_mean.round(5).tolist(),
-           "a": {code: A[vi].round(5).tolist() for vi, code in enumerate(m.VCODES)}, "rw": rw, "rk": rk}
+           "a": {code: A[vi].round(5).tolist() for vi, code in enumerate(m.VCODES)}, "rw": rw, "rk": rk,
+           "zsd": zsd(Z, V, rows)}
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, separators=(",", ":"))

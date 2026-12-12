@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """画面の「スリット予想（自分で予想する）」で選んだ形と、「攻め手予想」で選んだ攻め手を保存する(.github/workflows/slitpick.yml から呼ばれる)。
 
-攻め手(--kind attack)は data/atkpick/YYYYMMDD.json に、{"a": 0(なし)・2〜5, "w": 自信度, "why": [理由...], "phase", "at", "saved"} を足していく。
---extra に {"a": 3, "why": ["伸びが良い"]} の形で渡す。空なら取り消し。
+攻め手(--kind attack)は data/atkpick/YYYYMMDD.json に、{"type": "start"(スタートの攻め手)/"turn"(1マークの攻め手), "a": 攻め手
+(スタートは 0=なし・2〜5、1マークは 2〜6), "t": 1マークの攻め方(まくり・まくり差し・差し), "w": 自信度(1マークは決まり手補正の見込み),
+"why": [理由...], "phase", "at", "saved"} を足していく。--extra に {"type": "start", "a": 3, "why": ["伸びが良い"]} の形で渡す。空なら取り消し。
 
 data/slitpick/YYYYMMDD.json に、場_レース番号 ごとの保存の履歴として足していく。
   {"07_5": [{"lv": [0, 1, -1, -1, 0, 0], "w": 1, "phase": "post", "at": "2026-12-12T10:31:05+09:00", "saved": "..."}]}
@@ -51,13 +52,18 @@ def main():
         ex = json.loads(a.extra) if a.extra.strip() else None
         if ex:
             atk = int(ex.get("a"))
-            if atk not in (0, 2, 3, 4, 5):
+            ty = "turn" if ex.get("type") == "turn" else "start"
+            if (ty == "start" and atk not in (0, 2, 3, 4, 5)) or (ty == "turn" and atk not in (2, 3, 4, 5, 6)):
                 sys.exit(f"攻め手が正しくありません: {atk}")
+            if ty == "turn" and ex.get("t") not in ("まくり", "まくり差し", "差し"):
+                sys.exit(f"攻め方が正しくありません: {ex.get('t')}")
             w = float(a.w)
             if not 0 < w <= 10:
                 sys.exit(f"重みが正しくありません: {a.w}")
             why = [str(x)[:20] for x in (ex.get("why") or [])][:15]
-            rec.update({"a": atk, "w": w, "why": why, "phase": a.phase if a.phase in ("pre", "post") else ""})
+            rec.update({"type": ty, "a": atk, "w": w, "why": why, "phase": a.phase if a.phase in ("pre", "post") else ""})
+            if ty == "turn":
+                rec["t"] = ex["t"]
         else:
             rec["cancel"] = True
     elif a.lv.strip():

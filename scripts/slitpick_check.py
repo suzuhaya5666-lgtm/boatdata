@@ -67,6 +67,20 @@ def day_of(hd):
         return None
 
 
+def pred_attack(hd, code, no, c):
+    """保存した予想(展示後があれば展示後)で、そのコースの艇が1着になる確率。攻めて勝つ確率は保存していないので、1着の確率で比べる"""
+    try:
+        with open(os.path.join(DATA, "pred", hd, f"{code}.json"), encoding="utf-8") as f:
+            slot = (json.load(f).get("races") or {}).get(str(no)) or {}
+    except (OSError, ValueError):
+        return None
+    p = (slot.get("post") or slot.get("pre") or {})
+    order, w = p.get("order") or "", p.get("win") or {}
+    if len(order) >= c and order[c - 1] in w:   # win は艇番ごと、order は1〜6コースの艇番
+        return float(w[order[c - 1]])
+    return None
+
+
 def attack_stats():
     try:
         with open(os.path.join(DATA, "model", "attack.json"), encoding="utf-8") as f:
@@ -75,7 +89,7 @@ def attack_stats():
         base = {c: am["count"][j] / tot for j, c in enumerate(am["cls"])}
     except (OSError, ValueError, KeyError):
         am, base = None, {}
-    rows = []
+    rows, turn = [], []
     for f in sorted(glob.glob(os.path.join(DATA, "atkpick", "*.json"))):
         hd = os.path.basename(f)[:8]
         day = day_of(hd)
@@ -92,10 +106,19 @@ def attack_stats():
             if not race:
                 continue
             pick = valid_last(hist, hd, race.get("deadline") or "99:99")
-            act = attack_of(race) if pick else None
-            if pick is None or act is None or pick.get("a") is None:
+            if pick is None or pick.get("a") is None:
                 continue
             win = next((e for e in race["entries"] if e.get("place") == 1), None)
+            if pick.get("type") == "turn":   # 1マークの攻め手: その艇がその決まり手で勝ったか、攻めて勝ったか
+                if win is None:
+                    continue
+                turn.append({"date": hd, "venue": code, "race": int(no), "phase": pick.get("phase", ""), "a": pick["a"], "t": pick.get("t"),
+                             "why": pick.get("why") or [], "win_course": win.get("course"), "kimarite": race.get("kimarite") or "",
+                             "pred": pred_attack(hd, code, int(no), pick["a"])})
+                continue
+            act = attack_of(race)
+            if act is None:
+                continue
             rows.append({"date": hd, "venue": code, "race": int(no), "phase": pick.get("phase", ""), "w": pick.get("w"),
                          "a": pick["a"], "act": act, "why": pick.get("why") or [], "win_course": win.get("course") if win else None,
                          "kimarite": race.get("kimarite") or ""})
@@ -118,6 +141,15 @@ def attack_stats():
                                "none_hit": round(sum(r["act"] == 0 for r in rr) / n * 100, 1), "by_pick": by_pick,
                                "by_why": [{"why": w, "n": len(s), "hit": round(sum(r["a"] == r["act"] for r in s) / len(s) * 100, 1)}
                                           for w, s in sorted(why.items(), key=lambda x: -len(x[1]))]}
+    if turn:
+        n = len(turn)
+        ok = [r for r in turn if r["pred"] is not None]
+        out["turn"] = {"races": n, "hit": round(sum(r["win_course"] == r["a"] and r["kimarite"] == r["t"] for r in turn) / n * 100, 1),
+                       "atk_hit": round(sum(r["win_course"] == r["a"] and r["kimarite"] in ("差し", "まくり", "まくり差し") for r in turn) / n * 100, 1),
+                       "pred": round(sum(r["pred"] for r in ok) / len(ok) * 100, 1) if ok else None,
+                       "by_why": [{"why": w, "n": len(s), "atk_hit": round(sum(r["win_course"] == r["a"] and r["kimarite"] in ("差し", "まくり", "まくり差し") for r in s) / len(s) * 100, 1)}
+                                  for w, s in sorted({w: [r for r in turn if w in r["why"]] for r in turn for w in r["why"]}.items(), key=lambda x: -len(x[1]))],
+                       "rows": turn[-300:]}
     # 自動の攻め手予想(保存した予想の post.atk)
     auto = []
     for f in sorted(glob.glob(os.path.join(DATA, "pred", "*", "*.json"))):

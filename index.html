@@ -3004,7 +3004,7 @@ function attackPredict(am, model, Z, order, racers, venue) {
 // 自分で選んだ攻め手(atk = {on, a: 0(なし)・2〜5, w, why}) を出目確率と予想決まり手に寄せる。
 // 1着コースに「その攻め手のときの1着コースの比」^w、決まり手は1着コースの中の割合の比^min(w,1)(attack.json の rw・rk)。
 // 本当の攻め手がわかっていた場合の検証(今の予想): 1着の対数尤度 −1.0862→−1.0342(重み0.5)・−1.0189(重み1)、決まり手 −1.5175→−1.4418・−1.4159
-function atkOk(am, atk) { return !!(am?.rw && atk?.on && atk.w && am.cls.includes(atk.a)); }
+function atkOk(am, atk) { return !!(am?.rw && atk?.on && (atk.type || "start") === "start" && atk.w && am.cls.includes(atk.a)); }
 function atkTriAdj(tri, am, atk) {
   if (!atkOk(am, atk)) return tri;
   return slitTri(tri, am.rw[am.cls.indexOf(atk.a)], atk.w);
@@ -3262,7 +3262,11 @@ async function drawDemeTab(v, race, keepPos) {
   if (!state.atks[key]) {
     const loc = atkLocal(key);
     if (loc) state.atks[key] = loc;
-    else if (atkSaved && atkSaved.a != null) state.atks[key] = { on: true, a: atkSaved.a, w: atkSaved.w, why: [...(atkSaved.why || [])] };
+    else if (atkSaved && atkSaved.a != null) {
+      const ty = atkSaved.type || "start";
+      state.atks[key] = { on: true, type: ty, a: atkSaved.a, t: atkSaved.t, w: ty === "start" ? atkSaved.w : 0.5, why: [...(atkSaved.why || [])] };
+      if (ty === "turn" && atkSaved.t && !state.kims[key]) state.kims[key] = { c: atkSaved.a, k: atkSaved.t, w: atkSaved.w };   // 1マークの攻めは決まり手補正として戻す
+    }
   }
   const atkM = state.atks[key], atkUse = human && !slitUse?.on ? atkM : null, atkOn = atkOk(atkTab, atkUse);
   state.kims = state.kims || {};
@@ -3306,38 +3310,84 @@ async function drawDemeTab(v, race, keepPos) {
   })();
   // 攻め手予想のカード: 自動(表示だけ) と 自分で選ぶ攻め手(理由つきで保存できる)
   const atkAuto = attackPredict(atkTab, model, adj.Z, order, racers, state.venue);
+  // 1マークの攻め手: 各艇の「差し・まくり・まくり差しで勝つ確率」(予想決まり手、出目の1着率にそろえたもの)、腕、条件(場ごとの偏差値)
+  const devOf = (k, f, lowBetter) => {
+    const sd = atkTab?.zsd?.[state.venue]?.[f], fi = model.features.indexOf(f), z = adj.Z?.[k]?.[fi];
+    if (!sd || fi < 0 || z == null) return null;
+    return 50 + 10 * (lowBetter ? -z : z) / sd;
+  };
+  const ATK_VENUE_HINT = {
+    "06": "スタート（平均STが内より良いか）が強く効き、1コースの強さはあまり関係ない",
+    "07": "展示タイムが強く効く", "08": "展示タイムが強く効く",
+    "11": "展示タイムの効きは弱め。SG・G1では特に攻めが決まりにくい",
+    "12": "平均STと展示タイムがどちらも効く", "13": "展示タイムが一番強く効く", "15": "展示タイムの効きは弱め",
+    "18": "展示タイムが効く。SG・G1では攻めが決まりにくい", "19": "展示タイムも平均STも強く効き、1コースの強さはあまり関係ない",
+    "24": "スタート（平均STが内より良いか）が強く効く",
+  };
+  const turnRows = () => {
+    if (!kimPredH) return null;
+    return [2, 3, 4, 5, 6].map((k) => {
+      const p = kimPredH.filter((r) => r.k === k && ["差し", "まくり", "まくり差し"].includes(r.t)).reduce((a, r) => a + r.p, 0);
+      const pm = kimPredH.filter((r) => r.k === k && ["まくり", "まくり差し"].includes(r.t)).reduce((a, r) => a + r.p, 0);
+      const arm = racers[order[k]]?.arm, armX = arm ? arm[0] / arm[2] : null;
+      const ex = devOf(k, "exh", true), exIn = devOf(k - 1, "exh", true), stv = devOf(k, "avg_st", true), stIn = devOf(k - 1, "avg_st", true);
+      const exD = ex != null && exIn != null ? ex - exIn : null, stD = stv != null && stIn != null ? stv - stIn : null;
+      const good = (armX ?? 0) >= 1.2, n = (exD > 0 ? 1 : 0) + (stD > 0 ? 1 : 0);
+      return { k, p, pm, arm, armX, ex, exD, stD, mark: good && n === 2 ? "◎" : good && n === 1 ? "○" : "" };
+    });
+  };
   const atkCard = () => {
     if (!atkTab) return "";
     const pc = (x) => `${(x * 100).toFixed(1)}%`;
     const nm = (c) => c === 0 ? "なし（揃う）" : `${c}コース`;
+    const sgn = (x) => x == null ? "−" : `${x >= 0 ? "+" : ""}${x.toFixed(0)}`;
     const autoTbl = atkAuto ? `<div class="tbl"><table class="cmp"><thead><tr><th>攻め手</th><th>艇</th><th>確率</th><th>普段の何倍</th></tr></thead><tbody>${atkAuto.map((r) => {
       const x = r.p / r.base, strong = r.c && x >= 1.5;
       return `<tr><td>${strong ? "<b>" : ""}${nm(r.c)}${strong ? "</b>" : ""}</td><td>${r.c ? bb(order[r.c]) : ""}</td><td>${pc(r.p)}</td><td>${strong ? "<b>" : ""}×${x.toFixed(2)}${strong ? "</b>" : ""}</td></tr>`;
     }).join("")}</tbody></table></div>` : '<div class="note">材料がそろわないので自動の予想は出せません。</div>';
     const au = atkPickStat?.auto;
-    const autoStat = au?.races ? `<div class="note">自動の攻め手予想の実績（保存した予想 ${au.races}レース）: 一番ありそうな攻め手の当たり ${au.top_hit}%。${au.strong ? `普段の1.5倍以上と出たコース（${au.strong}件）が実際に攻め手になった割合 ${au.strong_hit}%（普段なら ${au.strong_base}%）。` : ""}</div>` : "";
-    const m0 = atkM || { on: false, a: null, w: 0.5, why: [] };
-    const on = !!m0.on && m0.a != null, w = m0.w ?? 0.5, why = m0.why || [];
-    const pick = `<div class="pills" style="margin-top:8px"><span class="sub">自分の読み</span><button class="pill2 ${on ? "" : "on"}" data-atka="off">使わない</button>${atkTab.cls.map((c) => `<button class="pill2 ${on && m0.a === c ? "on" : ""}" data-atka="${c}">${c === 0 ? "なし（揃う）" : c}</button>`).join("")}</div>`;
-    if (!on) return `<div class="card"><h2>攻め手予想</h2>${autoTbl}${autoStat}${pick}${atkNote}</div>`;
-    const j = atkTab.cls.indexOf(m0.a), rw = atkTab.rw[j];
+    const autoStat = au?.races ? `<div class="note">自動の予想の実績（保存した予想 ${au.races}レース）: 一番ありそうな攻め手の当たり ${au.top_hit}%。${au.strong ? `普段の1.5倍以上と出たコース（${au.strong}件）が実際に攻め手になった割合 ${au.strong_hit}%（普段なら ${au.strong_base}%）。` : ""}</div>` : "";
+    const tr = turnRows();
+    const w1 = devOf(1, "nat_win", false);
+    const turnTbl = tr ? `<div class="tbl"><table class="cmp"><thead><tr><th>艇</th><th>攻めて勝つ</th><th>うちまくり系</th><th>腕</th><th>展示偏差値（内との差）</th><th>平均ST（内との差）</th><th></th></tr></thead><tbody>${tr.map((r) => `<tr><td>${r.k} ${bb(order[r.k])}</td><td>${pc(r.p)}</td><td>${pc(r.pm)}</td><td>${r.arm ? `${(r.arm[0] * 100).toFixed(1)}%（×${r.armX.toFixed(1)}）` : "−"}</td><td>${r.ex != null ? `${r.ex.toFixed(0)}（${sgn(r.exD)}）` : "−"}</td><td>${sgn(r.stD)}</td><td><b>${r.mark}</b></td></tr>`).join("")}</tbody></table></div>
+      <div class="note">1コースの勝率偏差値 ${w1 != null ? w1.toFixed(0) : "−"}${w1 != null ? (w1 >= 55 ? "（強い: 外の攻めは決まりにくい）" : w1 <= 45 ? "（弱い: 外の攻めが決まりやすい）" : "") : ""}。${(() => { const g = state.day?.venues?.[state.venue]?.grade; const gn = typeof g === "string" ? g : g?.grade; return gn === "SG" || gn === "G1" ? "SG・G1は攻めが決まる割合が一般戦の半分ほど。" : ""; })()}${ATK_VENUE_HINT[state.venue] ? `この場は${ATK_VENUE_HINT[state.venue]}。` : ""}</div>` : "";
+    const m0 = atkM || { on: false, type: "start", a: null, w: 0.5, why: [] };
+    const type = m0.type || "start", on = !!m0.on && m0.a != null, w = m0.w ?? 0.5, why = m0.why || [];
+    const typePick = `<div class="pills" style="margin-top:8px"><span class="sub">自分の読み</span><button class="pill2 ${m0.on ? "" : "on"}" data-atka="off">使わない</button><button class="pill2 ${m0.on && type === "start" ? "on" : ""}" data-atktype="start">スタートで攻める</button><button class="pill2 ${m0.on && type === "turn" ? "on" : ""}" data-atktype="turn">1マークで攻める</button></div>`;
+    const coursePick = !m0.on ? "" : type === "start"
+      ? `<div class="pills" style="margin-top:6px"><span class="sub">攻め手</span>${atkTab.cls.map((c) => `<button class="pill2 ${on && m0.a === c ? "on" : ""}" data-atka="${c}">${c === 0 ? "なし（揃う）" : c}</button>`).join("")}</div>`
+      : `<div class="pills" style="margin-top:6px"><span class="sub">攻め手</span>${[2, 3, 4, 5, 6].map((c) => `<button class="pill2 ${on && m0.a === c ? "on" : ""}" data-atka="${c}">${c}</button>`).join("")}</div>
+         <div class="pills" style="margin-top:6px"><span class="sub">攻め方</span>${["まくり", "まくり差し", "差し"].map((t) => `<button class="pill2 ${m0.t === t ? "on" : ""}" data-atkt="${t}">${t}</button>`).join("")}</div>`;
+    const head = `<div class="card"><h2>攻め手予想</h2><h3 class="sub" style="margin:4px 0">スタートの攻め手（自動）</h3>${autoTbl}${autoStat}<h3 class="sub" style="margin:10px 0 4px">1マークの攻め手（自動）</h3>${turnTbl}${typePick}${coursePick}`;
+    const ready = on && (type === "start" || m0.t);
+    if (!ready) return `${head}${atkNote}</div>`;
     const sv = atkSaved, st = state.atkSaving?.[key];
-    const same = sv && sv.a === m0.a && Number(sv.w) === Number(w) && (sv.why || []).join(",") === why.join(",");
+    const same = sv && (sv.type || "start") === type && sv.a === m0.a && (type === "start" || sv.t === m0.t) && Number(sv.w) === Number(type === "turn" ? kimSc?.w : w) && (sv.why || []).join(",") === why.join(",");
     const hm = (t) => (t || "").slice(11, 16);
     const late = race.deadline && hd === todayHd() && nowHm() >= race.deadline;
-    const msg = st ? esc(st) : sv ? (same ? `保存済み（${hm(sv.at)}${sv.phase === "post" ? "・展示後" : sv.phase === "pre" ? "・展示前" : ""}）` : `保存済み（${hm(sv.at)}・${sv.a === 0 ? "なし" : sv.a + "コース"}）と違います`) : "まだ保存していません";
+    const svName = sv ? ((sv.type || "start") === "turn" ? `1マーク・${sv.a}${sv.t}` : `スタート・${sv.a === 0 ? "なし" : sv.a + "コース"}`) : "";
+    const msg = st ? esc(st) : sv ? (same ? `保存済み（${hm(sv.at)}${sv.phase === "post" ? "・展示後" : sv.phase === "pre" ? "・展示前" : ""}）` : `保存済み（${hm(sv.at)}・${svName}）と違います`) : "まだ保存していません";
     const stat = (() => { const a = atkPickStat?.by_phase?.all; if (!a?.races) return "";
-      return `<div class="note">これまでの自分の読み ${a.races}レース: 攻め手の当たり ${a.hit}%（いつも「なし」と読んだ場合 ${a.none_hit}%）。${(a.by_pick || []).filter((x) => x.a && x.n).map((x) => `${x.a}と読んだ ${x.n}レースで実際に${x.a}が攻め手 ${x.hit}%（普段 ${x.base}%）`).join("、")}</div>`; })();
-    return `<div class="card"><h2>攻め手予想</h2>${autoTbl}${autoStat}${pick}
-      ${slitUse?.on ? '<div class="note">自分のスリット予想を使っているので、攻め手は出目確率に入れていません（同じことを二重に掛けないため）。保存はできます。</div>' : ""}
+      return `<div class="note">これまでの自分の読み（スタート）${a.races}レース: 攻め手の当たり ${a.hit}%（いつも「なし」と読んだ場合 ${a.none_hit}%）。${(a.by_pick || []).filter((x) => x.a && x.n).map((x) => `${x.a}と読んだ ${x.n}レースで実際に${x.a}が攻め手 ${x.hit}%（普段 ${x.base}%）`).join("、")}</div>`; })();
+    const tstat = (() => { const a = atkPickStat?.turn; if (!a?.races) return "";
+      return `<div class="note">これまでの自分の読み（1マーク）${a.races}レース: その艇がその決まり手で勝った ${a.hit}%・攻めて勝った（差し・まくり・まくり差し） ${a.atk_hit}%${a.pred != null ? `（その艇の1着の予想の平均 ${a.pred}%）` : ""}。</div>`; })();
+    let body = "";
+    if (type === "start") {
+      const rw = atkTab.rw[atkTab.cls.indexOf(m0.a)];
+      body = `${slitUse?.on ? '<div class="note">自分のスリット予想を使っているので、スタートの攻め手は出目確率に入れていません（同じことを二重に掛けないため）。保存はできます。</div>' : ""}
       <div class="pills" style="margin-top:8px"><span class="sub">自信度</span>${[[0.5, "ふつう（重み0.5）"], [1, "自信あり（重み1）"]].map(([x, l]) => `<button class="pill2 ${w === x ? "on" : ""}" data-atkw="${x}">${l}</button>`).join("")}</div>
-      <div class="meta" style="margin-top:6px"><span class="sub">この攻め手のときの1着（普段の何倍）</span>${[1, 2, 3, 4, 5, 6].map((c) => `<span>${c}コース ${bb(order[c])} ×${rw[c - 1].toFixed(2)}</span>`).join("")}</div>
+      <div class="meta" style="margin-top:6px"><span class="sub">この攻め手のときの1着（普段の何倍）</span>${[1, 2, 3, 4, 5, 6].map((c) => `<span>${c}コース ${bb(order[c])} ×${rw[c - 1].toFixed(2)}</span>`).join("")}</div>`;
+    } else {
+      body = `<div class="pills" style="margin-top:8px"><span class="sub">見込み</span>${KIM_W.map(([x, l]) => `<button class="pill2 ${kimSc?.w === x ? "on" : ""}" data-kimw="${x}">${l}</button>`).join("")}</div>
+      <div class="note">1マークの攻めは「決まり手補正」と同じ仕組みで、「${m0.a}コースが${m0.t}で勝つ」展開を見込みの割合だけ混ぜます（決まり手補正のカードにも出ます）。</div>`;
+    }
+    return `${head}${body}
       <div class="pills" style="margin-top:8px"><span class="sub">理由（いくつでも）</span>${ATK_WHY.map((x) => `<button class="pill2 ${why.includes(x) ? "on" : ""}" data-atkwhy="${esc(x)}">${esc(x)}</button>`).join("")}</div>
       <div class="meta" style="margin-top:8px;align-items:center"><button class="pill2 ${same ? "" : "on"}" id="saveAtk">この読みを保存</button>${sv ? '<button class="pill2" id="cancelAtk">保存を取り消す</button>' : ""}<span class="sub" id="atkMsg">${msg}</span></div>
       ${late ? '<div class="note">締切を過ぎています。締切後の保存は集計に使いません。</div>' : ""}
-      ${stat}${atkNote}</div>`;
+      ${type === "start" ? stat : tstat}${atkNote}</div>`;
   };
-  const atkNote = `<div class="note">攻め手は、本番のスリットで、すぐ内の艇より0.05秒（半艇身）以上早く出た艇（2〜5コース。何艇かいれば内との差が一番大きい艇）。いなければ「なし」。自動の予想は過去${(atkTab?.races || 0).toLocaleString()}レースで作り、各コースの上位3%のレースで実際に攻め手になるのは30〜43%（普段9〜16%）。出目確率に入れても良くなる幅が小さいので、自動は表示だけです。自分で攻め手を選ぶと、その攻め手のときの過去の1着・決まり手の割合に寄せます（本当の攻め手がわかっていれば、1着・決まり手の当たり方がはっきり良くなる）。自信度の目安はスリット予想と同じ（読みが半分くらい当たるなら0.5、7割くらいなら1）。保存すると、レース後の本番STと照らして読みの当たり方を、理由ごとにも集計します。</div>`;
+  const atkNote = `<div class="note">スタートの攻め手は、本番のスリットで、すぐ内の艇より0.05秒（半艇身）以上早く出た艇（2〜5コース。何艇かいれば内との差が一番大きい艇、いなければ「なし」）。自動の予想は過去${(atkTab?.races || 0).toLocaleString()}レースで作り、各コースの上位3%のレースで実際に攻め手になるのは30〜43%（普段9〜16%）。出目確率に入れても良くなる幅が小さいので表示だけです。<br>1マークの攻め手は、スタートが揃っても全速ターンで攻めて勝つ艇。「攻めて勝つ」は予想決まり手の差し・まくり・まくり差しの合計で、もう出目確率に入っています。腕は、スリットが内より出ていないレースでまくり・まくり差しで勝った割合（×は全体の何倍）。偏差値は場ごと（50が普通、高いほど速い）。◎は腕が全体の1.2倍以上で展示も平均STも内より良い艇、○はどちらか一方。腕のある選手が攻めて勝つ割合は、展示・平均STが内より良いと約2倍、1コースが強い・SG・G1だと半分ほどになる（過去の集計。これらは出目確率にもう入っていて、上乗せの補正はしない）。<br>自分で選ぶと出目確率に寄せます（スタート: その攻め手のときの過去の1着・決まり手の割合、1マーク: 決まり手補正）。保存すると、レース後に読みの当たり方を理由ごとにも集計します。</div>`;
   // 自分のスリット予想の保存の状態と「この形を保存」ボタン
   const slitSaveBox = (lv, w) => {
     const sv = slitSaved, st = state.slitSaving?.[key];
@@ -3742,11 +3792,30 @@ async function drawDemeTab(v, race, keepPos) {
   if (svs) svs.onclick = () => { const s0 = slitOf(); s0.on = true; slitLocalSet(key, s0); slitSend(s0.lv.join(","), s0.w); };
   if (cns) cns.onclick = () => slitSend("", 0);
   // 攻め手予想
-  const atkOf = () => (state.atks[key] ||= { on: false, a: null, w: 0.5, why: [] });
+  const atkOf = () => (state.atks[key] ||= { on: false, type: "start", a: null, w: 0.5, why: [] });
+  // 1マークの攻めは決まり手補正(state.kims)と同じものとして持つ。攻め手の選び直しで決まり手補正も合わせる
+  const atkSyncKim = (m0, was) => {
+    if (m0.on && m0.type === "turn" && m0.a && m0.t) state.kims[key] = { c: m0.a, k: m0.t, w: state.kims[key]?.w ?? KIM_W[0][0] };
+    else if (was && state.kims[key] && state.kims[key].c === was.a && state.kims[key].k === was.t) delete state.kims[key];
+  };
   const atkRedraw = () => { atkLocalSet(key, state.atks[key]); drawDemeTab(v, race, true); };
   $("view-race").querySelectorAll("[data-atka]").forEach((b) => b.onclick = () => {
-    const x = b.dataset.atka, m0 = atkOf();
+    const x = b.dataset.atka, m0 = atkOf(), was = m0.type === "turn" ? { a: m0.a, t: m0.t } : null;
     if (x === "off") m0.on = false; else { m0.on = true; m0.a = Number(x); }
+    atkSyncKim(m0, was);
+    atkRedraw();
+  });
+  $("view-race").querySelectorAll("[data-atktype]").forEach((b) => b.onclick = () => {
+    const m0 = atkOf(), was = m0.type === "turn" ? { a: m0.a, t: m0.t } : null;
+    if (m0.on && m0.type === b.dataset.atktype) return;
+    m0.on = true; m0.type = b.dataset.atktype; m0.a = null; m0.t = null;
+    atkSyncKim(m0, was);
+    atkRedraw();
+  });
+  $("view-race").querySelectorAll("[data-atkt]").forEach((b) => b.onclick = () => {
+    const m0 = atkOf(), was = { a: m0.a, t: m0.t };
+    m0.t = b.dataset.atkt;
+    atkSyncKim(m0, was);
     atkRedraw();
   });
   $("view-race").querySelectorAll("[data-atkw]").forEach((b) => b.onclick = () => { atkOf().w = Number(b.dataset.atkw); atkRedraw(); });
@@ -3761,16 +3830,18 @@ async function drawDemeTab(v, race, keepPos) {
     const show = (t) => { const e = $("atkMsg"); if (e) e.textContent = t; };
     const say = (t) => { state.atkSaving[key] = t; show(t); };
     const end = (t) => { delete state.atkSaving[key]; show(t); };
-    const extra = m0 ? JSON.stringify({ a: m0.a, why: m0.why || [] }) : "";
-    const ok = await slitPickSend(hd, state.venue, race.no, "", m0 ? m0.w : 0, hasExh ? "post" : "pre", end, "attack", extra);
+    const ty = m0?.type || "start", wv = m0 ? (ty === "turn" ? (state.kims[key]?.w ?? KIM_W[0][0]) : m0.w) : 0;
+    const extra = m0 ? JSON.stringify({ type: ty, a: m0.a, t: ty === "turn" ? m0.t : undefined, why: m0.why || [] }) : "";
+    const ok = await slitPickSend(hd, state.venue, race.no, "", wv, hasExh ? "post" : "pre", end, "attack", extra);
     if (!ok) return;
     say("保存を依頼しました。反映を確認中…");
-    const want = m0 ? `${m0.a}|${m0.w}|${(m0.why || []).join(",")}` : "";
+    const sig = (x) => `${x.type || "start"}|${x.a}|${x.t || ""}|${Number(x.w)}|${(x.why || []).join(",")}`;
+    const want = m0 ? sig({ type: ty, a: m0.a, t: ty === "turn" ? m0.t : "", w: wv, why: m0.why }) : "";
     const t0 = Date.now();
     while (Date.now() - t0 < 120000) {
       await new Promise((r) => setTimeout(r, 8000));
       const last = slitPickLast((await pickDay("atkpick", hd, true))?.[`${state.venue}_${race.no}`]);
-      if ((last ? `${last.a}|${last.w}|${(last.why || []).join(",")}` : "") === want) {
+      if ((last ? sig(last) : "") === want) {
         delete state.atkSaving[key];
         if (state.dtab === "deme" && `${state.date}_${state.venue}_${state.race}` === key) drawDemeTab(v, race, true);
         return;

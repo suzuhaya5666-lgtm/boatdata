@@ -390,6 +390,9 @@ def main():
 
     # ---- 選手・モーターの記録
     hist, names, venues_count, motors = {}, {}, {}, {}
+    # 腕: 2〜6コースでスリットが内の艇より出ていなかった(差0.05秒未満)レースで、まくり・まくり差しで勝った割合 [回数, 勝ち]
+    # (スタートが揃っても全速ターンで攻め手になれるか。scripts/attack.py の検証: 揃ったレースで腕の上位2割は下位2割の約4倍)
+    arm = collections.defaultdict(lambda: [0, 0])
     prof = {}   # 選手の級別・支部・年齢など(出走表に載った一番新しい値)
     for date, code, race, ents, cat in races:
         km = race.get("kimarite")
@@ -397,6 +400,15 @@ def main():
         c1won = winner is not None and winner["course"] == 1
         sts = [st_value(e.get("st")) for e in ents]   # 6艇そろったレースだけ、STの中央値との差(スタート安定率・出遅れ率用)
         smed = (sorted(sts)[2] + sorted(sts)[3]) / 2 if len(ents) == 6 and all(x is not None for x in sts) and not any(e.get("status") for e in ents) else None
+        if code != "02":
+            stc = {e["course"]: st_value(e.get("st")) for e in ents}
+            if sorted(stc) == [1, 2, 3, 4, 5, 6] and all(v is not None for v in stc.values()):
+                for e in ents:
+                    c = e["course"]
+                    if c >= 2 and stc[c - 1] - stc[c] < 0.05 - 1e-9:
+                        a = arm[e["regno"]]
+                        a[0] += 1
+                        a[1] += int(e is winner and km in ("まくり", "まくり差し"))
         for e in ents:
             oth = tuple((o["course"], o.get("place")) for o in ents if o is not e)
             hist.setdefault(e["regno"], []).append((
@@ -437,6 +449,7 @@ def main():
     kc = {regno: kim_counts(recs) for regno, recs in hist.items()}
     g1 = np.sum([v[0] for v in kc.values()], axis=0)
     gk = {k: np.sum([v[1][k] for v in kc.values()], axis=0) for k in range(2, 7)}
+    arm_g = sum(a[1] for a in arm.values()) / max(sum(a[0] for a in arm.values()), 1)
 
     def shrink(cnt, g):
         return [round((cnt[1 + i] + KIM_M * g[1 + i] / g[0]) / (cnt[0] + KIM_M), 4) for i in range(3)]
@@ -483,7 +496,9 @@ def main():
               # 5場それぞれを最後に走った日(初日の想定STの「久しぶりか」に使う)
               "lastv": {c: max(r[0] for r in recs if r[1] == c).isoformat() for c in VENUES if any(r[1] == c for r in recs)},
               "kim": {"c1": {"n": kc[regno][0][0], "rate": shrink(kc[regno][0], g1)},
-                      **{str(k): {"n": kc[regno][1][k][0], "rate": shrink(kc[regno][1][k], gk[k])} for k in range(2, 7)}}}
+                      **{str(k): {"n": kc[regno][1][k][0], "rate": shrink(kc[regno][1][k], gk[k])} for k in range(2, 7)}},
+              # 腕 [率(全体へ40走分寄せる), 揃ったレース数, 全体の率]
+              "arm": [round((arm[regno][1] + KIM_M * arm_g) / (arm[regno][0] + KIM_M), 4), arm[regno][0], round(arm_g, 4)]}
         with open(os.path.join(DATA, "stats", "racers", f"{regno}.json"), "w", encoding="utf-8") as f:
             json.dump(rr, f, ensure_ascii=False, separators=(",", ":"))
         pf = rr["prof"] or {}
