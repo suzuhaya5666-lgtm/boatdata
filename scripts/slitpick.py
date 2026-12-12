@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""画面の「スリット予想（自分で予想する）」で選んだ形を保存する(.github/workflows/slitpick.yml から呼ばれる)。
+"""画面の「スリット予想（自分で予想する）」で選んだ形と、「攻め手予想」で選んだ攻め手を保存する(.github/workflows/slitpick.yml から呼ばれる)。
+
+攻め手(--kind attack)は data/atkpick/YYYYMMDD.json に、{"a": 0(なし)・2〜5, "w": 自信度, "why": [理由...], "phase", "at", "saved"} を足していく。
+--extra に {"a": 3, "why": ["伸びが良い"]} の形で渡す。空なら取り消し。
 
 data/slitpick/YYYYMMDD.json に、場_レース番号 ごとの保存の履歴として足していく。
   {"07_5": [{"lv": [0, 1, -1, -1, 0, 0], "w": 1, "phase": "post", "at": "2026-12-12T10:31:05+09:00", "saved": "..."}]}
@@ -36,12 +39,28 @@ def main():
     ap.add_argument("--w", default="1")
     ap.add_argument("--phase", default="")
     ap.add_argument("--at", default="")
+    ap.add_argument("--kind", default="slit")
+    ap.add_argument("--extra", default="")
     a = ap.parse_args()
     if not re.fullmatch(r"\d{8}", a.date) or not re.fullmatch(r"\d{2}", a.venue) or not re.fullmatch(r"\d{1,2}", a.race):
         sys.exit(f"入力が正しくありません: {a.date} {a.venue} {a.race}")
     now = dt.datetime.now(JST).isoformat(timespec="seconds")
     rec = {"at": a.at[:40] or now, "saved": now}
-    if a.lv.strip():
+    kind = "attack" if a.kind == "attack" else "slit"
+    if kind == "attack":
+        ex = json.loads(a.extra) if a.extra.strip() else None
+        if ex:
+            atk = int(ex.get("a"))
+            if atk not in (0, 2, 3, 4, 5):
+                sys.exit(f"攻め手が正しくありません: {atk}")
+            w = float(a.w)
+            if not 0 < w <= 10:
+                sys.exit(f"重みが正しくありません: {a.w}")
+            why = [str(x)[:20] for x in (ex.get("why") or [])][:15]
+            rec.update({"a": atk, "w": w, "why": why, "phase": a.phase if a.phase in ("pre", "post") else ""})
+        else:
+            rec["cancel"] = True
+    elif a.lv.strip():
         lv = [int(x) for x in a.lv.split(",")]
         if len(lv) != 6 or any(x not in (-2, -1, 0, 1, 2) for x in lv):
             sys.exit(f"形が正しくありません: {a.lv}")
@@ -51,7 +70,7 @@ def main():
         rec.update({"lv": lv, "w": w, "phase": a.phase if a.phase in ("pre", "post") else ""})
     else:
         rec["cancel"] = True
-    path = os.path.join(DATA, "slitpick", f"{a.date}.json")
+    path = os.path.join(DATA, "atkpick" if kind == "attack" else "slitpick", f"{a.date}.json")
     key = f"{a.venue}_{int(a.race)}"
     for n in range(5):
         run("git", "pull", "--rebase", "-q")
@@ -67,7 +86,7 @@ def main():
         run("git", "add", path)
         if run("git", "diff", "--cached", "--quiet").returncode == 0:
             return
-        run("git", "commit", "-q", "-m", f"スリット予想 {a.date} {a.venue} {int(a.race)}R")
+        run("git", "commit", "-q", "-m", f"{'攻め手予想' if kind == 'attack' else 'スリット予想'} {a.date} {a.venue} {int(a.race)}R")
         if run("git", "push", "-q").returncode == 0:
             print("保存しました", key, rec)
             return

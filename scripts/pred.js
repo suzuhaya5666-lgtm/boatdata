@@ -26,7 +26,9 @@ const NAMES = ["ZERO", "CLS_NUM", "demeQ", "demeAdjust", "featGroups", "defaultM
   "PTS_TBL", "ptsKind", "wCmp", "addDay", "dayPath", "isPrelimDay", "prelimRaces", "raceOutcome", "seriesPoints", "borderOthers", "statusText",
   "KAKE_ADJ", "SG_FIRST", "sgFirstCourses", "kakeRules", "kakeTri", "kakeLabels", "kakeByCourse", "isPrelimFinal", "kakeConds",
   // 自動の仮想スリット(画面の出目確率と同じ)
-  "SLIT_LV", "slitRatio", "slitStOf", "slitAuto", "slitTri", "SLIT_WARN_X", "SLIT_GAP_K", "slitWarnOf", "SLIT_AUTO_W", "SLIT_AUTO_WS", "slitAutoW", "slitAutoWarn", "SLIT_CONF_HI", "slitConfOf", "slitApply"];
+  "SLIT_LV", "slitRatio", "slitStOf", "slitAuto", "slitTri", "SLIT_WARN_X", "SLIT_GAP_K", "slitWarnOf", "SLIT_AUTO_W", "SLIT_AUTO_WS", "slitAutoW", "slitAutoWarn", "SLIT_CONF_HI", "slitConfOf", "slitApply",
+  // 攻め手予想(自動、表示と振り返り用。出目には入れない)
+  "attackPredict"];
 const src = NAMES.map(pick).join("\n");
 var state = {};
 eval(src.replace(/^const /gm, "var "));
@@ -45,6 +47,7 @@ state.date = date;
 state.day = dayData;
 if (!dayData) process.exit(0);
 const model = J("data/model/weights.json"), vs = J("data/stats/venues.json");
+const ATK_MODEL = J("data/model/attack.json");
 globalThis.GCOURSE = J("data/model/gcourse.json");   // SG・G1でのコース別成績
 const nowD = new Date(Date.now() + 9 * 3600 * 1000).toISOString();
 const now = nowD.slice(11, 16), today = nowD.slice(0, 10);
@@ -328,6 +331,7 @@ function predict(code, race, bi, od, kake, sw = 0, lean) {
   const fav = hasOdds ? Math.min(...Object.values(o3).filter((x) => x > 0)) : null;
   return {
     time: now, exh: !!bi?.start?.length, odds: od?.time || null, order: order.slice(1).join(""), used: adj.used,
+    atk: (() => { const x = attackPredict(ATK_MODEL, model, adj.Z, order, racers, code); return x ? x.map((r) => r4(r.p)) : null; })(),   // 攻め手の確率 [なし,2,3,4,5]
     ...(Object.keys(kake || {}).length ? { kake, kakeAdj: kakeLabels(kc) } : {}),
     nige: r4(win[String(order[1])] || 0), win: Object.fromEntries(Object.entries(win).map(([b, p]) => [b, r4(p)])),
     top10: r4(a?.s ?? 0), are: a?.label || null, fav,

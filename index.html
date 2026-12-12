@@ -1819,18 +1819,22 @@ async function fetchNow(kind, venue, no, hd, btn, check) {
 // 選んだ形はこの端末(localStorage)にも覚える。保存は取得ボタンと同じトークンで GitHub Actions を動かす
 const slitLocal = (key) => { try { const x = JSON.parse(store.get("slit:" + key) || "null"); return x && Array.isArray(x.lv) ? x : null; } catch (e) { return null; } };
 const slitLocalSet = (key, s) => store.set("slit:" + key, JSON.stringify(s || null));
-const slitPickCache = {};
-async function slitPickDay(hd, fresh) {
-  const c = slitPickCache[hd];
+const atkLocal = (key) => { try { const x = JSON.parse(store.get("atk:" + key) || "null"); return x && "a" in x ? x : null; } catch (e) { return null; } };
+const atkLocalSet = (key, s) => store.set("atk:" + key, JSON.stringify(s || null));
+// 保存した読み(kind = slitpick: スリットの形 / atkpick: 攻め手)。保存の直後は fresh で取り直す(raw の5分キャッシュを避ける)
+const pickCache = {};
+async function pickDay(kind, hd, fresh) {
+  const ck = `${kind}/${hd}`, c = pickCache[ck];
   if (c && !fresh && Date.now() - c.t < 60000) return c.d;
-  const d = await fetch(`${RAW}data/slitpick/${hd}.json${fresh ? `?t=${Date.now()}` : ""}`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  slitPickCache[hd] = { t: Date.now(), d };
+  const d = await fetch(`${RAW}data/${kind}/${hd}.json${fresh ? `?t=${Date.now()}` : ""}`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  pickCache[ck] = { t: Date.now(), d };
   return d;
 }
+const slitPickDay = (hd, fresh) => pickDay("slitpick", hd, fresh);
 const slitPickLast = (list) => { const x = (list || []).at(-1); return x && !x.cancel ? x : null; };
 const todayHd = () => { const d = new Date(Date.now() + 9 * 3600e3); return d.toISOString().slice(0, 10).replace(/-/g, ""); };
 const nowHm = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(11, 16);
-async function slitPickSend(hd, venue, no, lvTxt, w, phase, say) {
+async function slitPickSend(hd, venue, no, lvTxt, w, phase, say, kind = "slit", extra = "") {
   const token = ghToken(true);
   if (!token) { say("トークンがないので保存できません"); return false; }
   const at = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 19) + "+09:00";
@@ -1839,7 +1843,7 @@ async function slitPickSend(hd, venue, no, lvTxt, w, phase, say) {
     const r = await fetch("https://api.github.com/repos/suzuhaya5666-lgtm/boatdata/actions/workflows/slitpick.yml/dispatches", {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
-      body: JSON.stringify({ ref: "main", inputs: { date: hd, venue, race: String(no), lv: lvTxt, w: String(w), phase, at } }),
+      body: JSON.stringify({ ref: "main", inputs: { date: hd, venue, race: String(no), lv: lvTxt, w: String(w), phase, at, kind, extra } }),
     });
     if (r.status === 401 || r.status === 403 || r.status === 404) { store.set(TOKEN_KEY, ""); say("トークンが使えません（もう一度押して入れ直し）"); return false; }
     if (!r.ok) { say(`依頼に失敗（${r.status}）`); return false; }
@@ -2979,6 +2983,40 @@ function demeAdjust(q, order, ents, racers, bi, model, race) {
   if (mask >> ng & 1) used.push("コース補正");
   return { q: out, used, ev: combo.eval, Z, items, contrib };
 }
+// 攻め手予想(scripts/attack.py → data/model/attack.json): スリットで、すぐ内の艇より0.05秒以上早く出る艇(2〜5コース、なければ「なし」)の確率。
+// 材料は各コースの艇のレース内のz(am.feats の順)と、2〜5コースの差し・まくり・まくり差し率、1コースのやられ率(attack.py の design と同じ並び)。
+// 検証(新しい4割): AUC 2コース0.69・3コース0.67・4コース0.67・5コース0.69。上位3%のレースで実際に攻め手になるのは30〜43%(普段9〜16%)。
+// 出目確率に寄せても良くなる幅が小さい(1着 +0.0017)ので、自動の予想は表示だけ
+function attackPredict(am, model, Z, order, racers, venue) {
+  const a0 = am?.a?.[venue];
+  if (!a0 || !am.coef || !Z) return null;
+  const x = [];
+  for (let k = 1; k <= 6; k++) am.feats.forEach((f) => { const fi = model.features.indexOf(f); x.push(fi >= 0 ? (Z[k]?.[fi] || 0) : 0); });
+  const rate = (k, ti) => { const r = racers[order[k]]?.kim; return k === 1 ? r?.c1?.rate?.[ti] : r?.[String(k)]?.rate?.[ti]; };
+  let li = 0;
+  for (let k = 2; k <= 5; k++) for (let ti = 0; ti < 3; ti++, li++) { const r = rate(k, ti); x.push(r != null ? Math.log(r + 1e-3) - am.lr_mean[li] : 0); }
+  for (let ti = 0; ti < 3; ti++, li++) { const r = rate(1, ti); x.push(r != null ? Math.log(r + 1e-3) - am.lr_mean[li] : 0); }
+  const sc = am.cls.map((_, j) => a0[j] + am.coef[j].reduce((t, b, i) => t + b * x[i], 0));
+  const mx = Math.max(...sc), ex = sc.map((v) => Math.exp(v - mx)), sum = ex.reduce((t, v) => t + v, 0);
+  const tot = am.count.reduce((t, v) => t + v, 0);
+  return am.cls.map((c, j) => ({ c, p: ex[j] / sum, base: am.count[j] / tot }));
+}
+// 自分で選んだ攻め手(atk = {on, a: 0(なし)・2〜5, w, why}) を出目確率と予想決まり手に寄せる。
+// 1着コースに「その攻め手のときの1着コースの比」^w、決まり手は1着コースの中の割合の比^min(w,1)(attack.json の rw・rk)。
+// 本当の攻め手がわかっていた場合の検証(今の予想): 1着の対数尤度 −1.0862→−1.0342(重み0.5)・−1.0189(重み1)、決まり手 −1.5175→−1.4418・−1.4159
+function atkOk(am, atk) { return !!(am?.rw && atk?.on && atk.w && am.cls.includes(atk.a)); }
+function atkTriAdj(tri, am, atk) {
+  if (!atkOk(am, atk)) return tri;
+  return slitTri(tri, am.rw[am.cls.indexOf(atk.a)], atk.w);
+}
+function atkKimAdj(pred, am, atk) {
+  if (!pred || !atkOk(am, atk)) return pred;
+  const j = am.cls.indexOf(atk.a), rw = am.rw[j], rk = am.rk[j];
+  const out = pred.map((r) => ({ ...r, p: r.k >= 1 ? r.p * Math.pow(rw[r.k - 1], atk.w) * Math.pow(r.k >= 2 ? (rk[String(r.k)]?.[r.t] ?? 1) : 1, Math.min(atk.w, 1)) : r.p }));
+  const t = out.reduce((a, r) => a + r.p, 0);
+  return out.map((r) => ({ ...r, p: r.p / t }));
+}
+const ATK_WHY = ["伸びが良い", "展示STが良い", "まわり足が良い", "まくり型の選手", "内が凹みそう", "内がF持ち", "内が弱い", "チルトを跳ねた", "風が向く", "水面・地元が得意", "選手のクセ"];
 // 予想決まり手: 場の平均の決まり手に、展示・平均ST・オリジナル展示・決まり手率の差を足す(scripts/model.py の kim_design と同じ並び)
 // 3コースがB級のときの決まり手の補正(勝つ確率はそのまま、勝ち方の割合だけ)。予想決まり手はB級の3コースのまくりを少なく見ていた
 // (2025/10〜2026/4 で決め、2026/5〜11 で確認: 決まり手の的中 50.6%→52.2%)。ほかのコースのB級は、期間でずれの向きがそろわなかったので直さない
@@ -3135,7 +3173,8 @@ async function computeDeme(race, lean) {
   const hk = `${state.date}_${vc}_${race.no}`, hu = state.human !== false;
   const slitH = hu ? state.slits?.[hk] : null;
   const slitW = slitWarnOf(await cached("data/model/slit_warn.json").catch(() => null), order, racers, ents, bi);
-  const tri = nobiTri(kimScenario(slitPairTri(slitApply(kakeTri(demeTri(eyeQ(adj.q, model, order, hu ? state.eyes?.[hk] : null), model, lean ?? leanOf()), kc), slitTab, order, racers, model, slitH, slitW, lean ?? leanOf()), slitTab, slitH), kimTab, hu ? state.kims?.[hk] : null), kimTab, order, hu ? state.nobis?.[hk] : null)
+  const atkH = hu && !slitH?.on ? state.atks?.[hk] : null, atkTab = atkH?.on ? await cached("data/model/attack.json").catch(() => null) : null, atkOn = atkOk(atkTab, atkH);
+  const tri = nobiTri(kimScenario(atkTriAdj(slitPairTri(slitApply(kakeTri(demeTri(eyeQ(adj.q, model, order, hu ? state.eyes?.[hk] : null), model, lean ?? leanOf()), kc), atkOn ? null : slitTab, order, racers, model, slitH, slitW, lean ?? leanOf()), slitTab, slitH), atkTab, atkH), kimTab, hu ? state.kims?.[hk] : null), kimTab, order, hu ? state.nobis?.[hk] : null)
     .map((t) => ({ b: t.c.map((c) => order[c]), p: t.p }));
   const prob = {};  // 券種 -> {組番: 確率}
   const add = (bet, k, p) => { (prob[bet] = prob[bet] || {})[k] = (prob[bet][k] || 0) + p; };
@@ -3207,6 +3246,7 @@ async function drawDemeTab(v, race, keepPos) {
   const slitPicks = await slitPickDay(hd);
   const slitSaved = slitPickLast(slitPicks?.[`${state.venue}_${race.no}`]);
   const slitPickStat = await cached("data/stats/slitpick.json").catch(() => null);
+  const atkPickStat = slitPickStat?.attack || null;
   if (!state.slits[key]) {
     const loc = slitLocal(key);
     if (loc) state.slits[key] = loc;
@@ -3214,13 +3254,24 @@ async function drawDemeTab(v, race, keepPos) {
   }
   if (state.slits[key] && !(state.slits[key].w <= 1)) state.slits[key].w = 1;   // 自信度は ふつう0.5・自信あり1 の2つ(前に選んだ2〜5は1に)
   const slitM = state.slits[key], slitUse = human ? slitM : null;
+  // 攻め手予想: 自動(表示だけ)と自分で選ぶ攻め手。自分のスリット予想を使っているときは、攻め手は出目に入れない(同じことを二重に掛けないため)
+  state.atks = state.atks || {};
+  const atkTab = await cached("data/model/attack.json").catch(() => null);
+  const atkPicks = await pickDay("atkpick", hd);
+  const atkSaved = slitPickLast(atkPicks?.[`${state.venue}_${race.no}`]);
+  if (!state.atks[key]) {
+    const loc = atkLocal(key);
+    if (loc) state.atks[key] = loc;
+    else if (atkSaved && atkSaved.a != null) state.atks[key] = { on: true, a: atkSaved.a, w: atkSaved.w, why: [...(atkSaved.why || [])] };
+  }
+  const atkM = state.atks[key], atkUse = human && !slitUse?.on ? atkM : null, atkOn = atkOk(atkTab, atkUse);
   state.kims = state.kims || {};
   const kimSc = state.kims[key], kimUse = human ? kimSc : null;
   const kimTab = await cached("data/model/kim_table.json").catch(() => null);
   state.nobis = state.nobis || {};
   const nobi = state.nobis[key] || {}, nobiOn = Object.values(nobi).some((x) => x), nobiUse = human ? nobi : null;
   const slitWarn = slitWarnOf(await cached("data/model/slit_warn.json").catch(() => null), order, racers, ents, bi);
-  const triAll = nobiTri(kimScenario(slitPairTri(slitApply(kakeTri(demeTri(q, model, lean), kakeC), slitTab, order, racers, model, slitUse, slitWarn, lean), slitTab, slitUse), kimTab, kimUse), kimTab, order, nobiUse);
+  const triAll = nobiTri(kimScenario(atkTriAdj(slitPairTri(slitApply(kakeTri(demeTri(q, model, lean), kakeC), atkOn ? null : slitTab, order, racers, model, slitUse, slitWarn, lean), slitTab, slitUse), atkTab, atkUse), kimTab, kimUse), kimTab, order, nobiUse);
   if (kimUse && kimTab) adj.used.push("決まり手補正");
   if (nobiOn && human) adj.used.push("伸び");
   const slitSt = slitStOf(order, racers, model);
@@ -3243,7 +3294,7 @@ async function drawDemeTab(v, race, keepPos) {
   const kimPredH = (() => {
     const pr = kimPredict(kimModel, model, adjH.Z, order, racers, ents[order[3]]?.class);
     if (!pr) return pr;
-    let out = slitKimAdj(pr, slitTab, slitUse);
+    let out = atkKimAdj(slitKimAdj(pr, slitTab, slitUse), atkTab, atkUse);
     if (kimUse) out = out.map((r) => ({ ...r, p: (1 - kimUse.w) * r.p + (r.k === kimUse.c && r.t === kimUse.k ? kimUse.w : 0) }));
     for (const [b, lv] of Object.entries(nobiUse || {})) {
       const c = order.indexOf(Number(b)), kt = nobiKim(c);
@@ -3253,6 +3304,40 @@ async function drawDemeTab(v, race, keepPos) {
     }
     return kimAlign(out, triAll);   // コースごとの合計を出目確率の1着率(補正込み)にそろえる
   })();
+  // 攻め手予想のカード: 自動(表示だけ) と 自分で選ぶ攻め手(理由つきで保存できる)
+  const atkAuto = attackPredict(atkTab, model, adj.Z, order, racers, state.venue);
+  const atkCard = () => {
+    if (!atkTab) return "";
+    const pc = (x) => `${(x * 100).toFixed(1)}%`;
+    const nm = (c) => c === 0 ? "なし（揃う）" : `${c}コース`;
+    const autoTbl = atkAuto ? `<div class="tbl"><table class="cmp"><thead><tr><th>攻め手</th><th>艇</th><th>確率</th><th>普段の何倍</th></tr></thead><tbody>${atkAuto.map((r) => {
+      const x = r.p / r.base, strong = r.c && x >= 1.5;
+      return `<tr><td>${strong ? "<b>" : ""}${nm(r.c)}${strong ? "</b>" : ""}</td><td>${r.c ? bb(order[r.c]) : ""}</td><td>${pc(r.p)}</td><td>${strong ? "<b>" : ""}×${x.toFixed(2)}${strong ? "</b>" : ""}</td></tr>`;
+    }).join("")}</tbody></table></div>` : '<div class="note">材料がそろわないので自動の予想は出せません。</div>';
+    const au = atkPickStat?.auto;
+    const autoStat = au?.races ? `<div class="note">自動の攻め手予想の実績（保存した予想 ${au.races}レース）: 一番ありそうな攻め手の当たり ${au.top_hit}%。${au.strong ? `普段の1.5倍以上と出たコース（${au.strong}件）が実際に攻め手になった割合 ${au.strong_hit}%（普段なら ${au.strong_base}%）。` : ""}</div>` : "";
+    const m0 = atkM || { on: false, a: null, w: 0.5, why: [] };
+    const on = !!m0.on && m0.a != null, w = m0.w ?? 0.5, why = m0.why || [];
+    const pick = `<div class="pills" style="margin-top:8px"><span class="sub">自分の読み</span><button class="pill2 ${on ? "" : "on"}" data-atka="off">使わない</button>${atkTab.cls.map((c) => `<button class="pill2 ${on && m0.a === c ? "on" : ""}" data-atka="${c}">${c === 0 ? "なし（揃う）" : c}</button>`).join("")}</div>`;
+    if (!on) return `<div class="card"><h2>攻め手予想</h2>${autoTbl}${autoStat}${pick}${atkNote}</div>`;
+    const j = atkTab.cls.indexOf(m0.a), rw = atkTab.rw[j];
+    const sv = atkSaved, st = state.atkSaving?.[key];
+    const same = sv && sv.a === m0.a && Number(sv.w) === Number(w) && (sv.why || []).join(",") === why.join(",");
+    const hm = (t) => (t || "").slice(11, 16);
+    const late = race.deadline && hd === todayHd() && nowHm() >= race.deadline;
+    const msg = st ? esc(st) : sv ? (same ? `保存済み（${hm(sv.at)}${sv.phase === "post" ? "・展示後" : sv.phase === "pre" ? "・展示前" : ""}）` : `保存済み（${hm(sv.at)}・${sv.a === 0 ? "なし" : sv.a + "コース"}）と違います`) : "まだ保存していません";
+    const stat = (() => { const a = atkPickStat?.by_phase?.all; if (!a?.races) return "";
+      return `<div class="note">これまでの自分の読み ${a.races}レース: 攻め手の当たり ${a.hit}%（いつも「なし」と読んだ場合 ${a.none_hit}%）。${(a.by_pick || []).filter((x) => x.a && x.n).map((x) => `${x.a}と読んだ ${x.n}レースで実際に${x.a}が攻め手 ${x.hit}%（普段 ${x.base}%）`).join("、")}</div>`; })();
+    return `<div class="card"><h2>攻め手予想</h2>${autoTbl}${autoStat}${pick}
+      ${slitUse?.on ? '<div class="note">自分のスリット予想を使っているので、攻め手は出目確率に入れていません（同じことを二重に掛けないため）。保存はできます。</div>' : ""}
+      <div class="pills" style="margin-top:8px"><span class="sub">自信度</span>${[[0.5, "ふつう（重み0.5）"], [1, "自信あり（重み1）"]].map(([x, l]) => `<button class="pill2 ${w === x ? "on" : ""}" data-atkw="${x}">${l}</button>`).join("")}</div>
+      <div class="meta" style="margin-top:6px"><span class="sub">この攻め手のときの1着（普段の何倍）</span>${[1, 2, 3, 4, 5, 6].map((c) => `<span>${c}コース ${bb(order[c])} ×${rw[c - 1].toFixed(2)}</span>`).join("")}</div>
+      <div class="pills" style="margin-top:8px"><span class="sub">理由（いくつでも）</span>${ATK_WHY.map((x) => `<button class="pill2 ${why.includes(x) ? "on" : ""}" data-atkwhy="${esc(x)}">${esc(x)}</button>`).join("")}</div>
+      <div class="meta" style="margin-top:8px;align-items:center"><button class="pill2 ${same ? "" : "on"}" id="saveAtk">この読みを保存</button>${sv ? '<button class="pill2" id="cancelAtk">保存を取り消す</button>' : ""}<span class="sub" id="atkMsg">${msg}</span></div>
+      ${late ? '<div class="note">締切を過ぎています。締切後の保存は集計に使いません。</div>' : ""}
+      ${stat}${atkNote}</div>`;
+  };
+  const atkNote = `<div class="note">攻め手は、本番のスリットで、すぐ内の艇より0.05秒（半艇身）以上早く出た艇（2〜5コース。何艇かいれば内との差が一番大きい艇）。いなければ「なし」。自動の予想は過去${(atkTab?.races || 0).toLocaleString()}レースで作り、各コースの上位3%のレースで実際に攻め手になるのは30〜43%（普段9〜16%）。出目確率に入れても良くなる幅が小さいので、自動は表示だけです。自分で攻め手を選ぶと、その攻め手のときの過去の1着・決まり手の割合に寄せます（本当の攻め手がわかっていれば、1着・決まり手の当たり方がはっきり良くなる）。自信度の目安はスリット予想と同じ（読みが半分くらい当たるなら0.5、7割くらいなら1）。保存すると、レース後の本番STと照らして読みの当たり方を、理由ごとにも集計します。</div>`;
   // 自分のスリット予想の保存の状態と「この形を保存」ボタン
   const slitSaveBox = (lv, w) => {
     const sv = slitSaved, st = state.slitSaving?.[key];
@@ -3440,6 +3525,7 @@ async function drawDemeTab(v, race, keepPos) {
       ${custom ? '<button class="pill2" id="resetOrder" style="margin-top:8px">' + (bi?.start?.length === 6 ? "展示進入" : "枠なり") + "に戻す</button>" : ""}
     </div>
     ${slitCard()}
+    ${atkCard()}
     <div class="card">
       <h2>目展示補正</h2>
       <div class="tbl"><table class="cmp"><thead><tr><th>艇</th><th>展示を見た評価</th></tr></thead><tbody>
@@ -3655,6 +3741,46 @@ async function drawDemeTab(v, race, keepPos) {
   };
   if (svs) svs.onclick = () => { const s0 = slitOf(); s0.on = true; slitLocalSet(key, s0); slitSend(s0.lv.join(","), s0.w); };
   if (cns) cns.onclick = () => slitSend("", 0);
+  // 攻め手予想
+  const atkOf = () => (state.atks[key] ||= { on: false, a: null, w: 0.5, why: [] });
+  const atkRedraw = () => { atkLocalSet(key, state.atks[key]); drawDemeTab(v, race, true); };
+  $("view-race").querySelectorAll("[data-atka]").forEach((b) => b.onclick = () => {
+    const x = b.dataset.atka, m0 = atkOf();
+    if (x === "off") m0.on = false; else { m0.on = true; m0.a = Number(x); }
+    atkRedraw();
+  });
+  $("view-race").querySelectorAll("[data-atkw]").forEach((b) => b.onclick = () => { atkOf().w = Number(b.dataset.atkw); atkRedraw(); });
+  $("view-race").querySelectorAll("[data-atkwhy]").forEach((b) => b.onclick = () => {
+    const m0 = atkOf(), x = b.dataset.atkwhy;
+    m0.why = (m0.why || []).includes(x) ? m0.why.filter((y) => y !== x) : [...(m0.why || []), x];
+    atkRedraw();
+  });
+  const sva = $("saveAtk"), cna = $("cancelAtk");
+  const atkSend = async (m0) => {
+    state.atkSaving = state.atkSaving || {};
+    const show = (t) => { const e = $("atkMsg"); if (e) e.textContent = t; };
+    const say = (t) => { state.atkSaving[key] = t; show(t); };
+    const end = (t) => { delete state.atkSaving[key]; show(t); };
+    const extra = m0 ? JSON.stringify({ a: m0.a, why: m0.why || [] }) : "";
+    const ok = await slitPickSend(hd, state.venue, race.no, "", m0 ? m0.w : 0, hasExh ? "post" : "pre", end, "attack", extra);
+    if (!ok) return;
+    say("保存を依頼しました。反映を確認中…");
+    const want = m0 ? `${m0.a}|${m0.w}|${(m0.why || []).join(",")}` : "";
+    const t0 = Date.now();
+    while (Date.now() - t0 < 120000) {
+      await new Promise((r) => setTimeout(r, 8000));
+      const last = slitPickLast((await pickDay("atkpick", hd, true))?.[`${state.venue}_${race.no}`]);
+      if ((last ? `${last.a}|${last.w}|${(last.why || []).join(",")}` : "") === want) {
+        delete state.atkSaving[key];
+        if (state.dtab === "deme" && `${state.date}_${state.venue}_${state.race}` === key) drawDemeTab(v, race, true);
+        return;
+      }
+      say(`保存中… ${Math.round((Date.now() - t0) / 1000)}秒`);
+    }
+    end("まだ反映されていません（少し待って開き直すと出ます）");
+  };
+  if (sva) sva.onclick = () => { const m0 = atkOf(); atkLocalSet(key, m0); atkSend(m0); };
+  if (cna) cna.onclick = () => atkSend(null);
   const rb = $("resetOrder");
   if (rb) rb.onclick = () => { delete state.orders[key]; state.pick = null; drawDemeTab(v, race, true); };
 }

@@ -8,6 +8,11 @@
 ・比べる相手: 「全部並び」と読んだ場合
 ・4コースの差し・まくり差しが決まりやすい形(1〜4コースの形で、過去の表で普段の2倍以上)を読んだときに、実際に4の差し系が決まったか
 
+攻め手予想(data/atkpick)も同じように集計する(attack)。攻め手は scripts/attack.py と同じ決め方
+(本番のスリットで、すぐ内の艇より0.05秒以上早く出た艇。2〜5コース。複数なら内との差が一番大きい艇。いなければ なし=0)。
+・自分の読みの当たり、いつも「なし」と読んだ場合、読んだ攻め手ごと・理由ごとの当たり
+・自動の攻め手予想(保存した予想 data/pred の post.atk)の当たり: 一番ありそうな攻め手、普段の1.5倍以上と出たコースが本当に攻め手になった割合
+
   python scripts/slitpick_check.py   →  data/stats/slitpick.json
 """
 import collections
@@ -37,6 +42,109 @@ def shape_of(race):
     s = sorted(st.values())
     base = (s[2] + s[3]) / 2
     return [0 if abs(st[c] - base) < 0.05 - 1e-9 else (-1 if st[c] < base else 1) for c in range(1, 7)]
+
+
+def attack_of(race):
+    by = {e.get("course"): e for e in race.get("entries") or []}
+    st = {c: st_of(by[c].get("st")) if c in by else None for c in range(1, 7)}
+    if any(x is None for x in st.values()):
+        return None
+    cand = {c: st[c - 1] - st[c] for c in range(2, 6) if st[c - 1] - st[c] >= 0.05 - 1e-9}
+    return max(cand, key=lambda c: (cand[c], -c)) if cand else 0
+
+
+def valid_last(hist, hd, dl):
+    ok = [h for h in hist if (h.get("at") or "")[11:16] < dl and (h.get("at") or "")[:10].replace("-", "") == hd]
+    ok = [h for h in ok if not h.get("saved") or h["saved"][:16] <= (h["at"][:11] + _plus(h["at"][11:16], 15))]
+    return None if not ok or ok[-1].get("cancel") else ok[-1]
+
+
+def day_of(hd):
+    try:
+        with open(os.path.join(DATA, "races", hd[:4], f"{hd}.json"), encoding="utf-8") as fp:
+            return json.load(fp)
+    except (OSError, ValueError):
+        return None
+
+
+def attack_stats():
+    try:
+        with open(os.path.join(DATA, "model", "attack.json"), encoding="utf-8") as f:
+            am = json.load(f)
+        tot = sum(am["count"])
+        base = {c: am["count"][j] / tot for j, c in enumerate(am["cls"])}
+    except (OSError, ValueError, KeyError):
+        am, base = None, {}
+    rows = []
+    for f in sorted(glob.glob(os.path.join(DATA, "atkpick", "*.json"))):
+        hd = os.path.basename(f)[:8]
+        day = day_of(hd)
+        try:
+            with open(f, encoding="utf-8") as fp:
+                picks = json.load(fp)
+        except (OSError, ValueError):
+            continue
+        if not day:
+            continue
+        for key, hist in picks.items():
+            code, no = key.split("_")
+            race = day.get("venues", {}).get(code, {}).get("races", {}).get(str(int(no)))
+            if not race:
+                continue
+            pick = valid_last(hist, hd, race.get("deadline") or "99:99")
+            act = attack_of(race) if pick else None
+            if pick is None or act is None or pick.get("a") is None:
+                continue
+            win = next((e for e in race["entries"] if e.get("place") == 1), None)
+            rows.append({"date": hd, "venue": code, "race": int(no), "phase": pick.get("phase", ""), "w": pick.get("w"),
+                         "a": pick["a"], "act": act, "why": pick.get("why") or [], "win_course": win.get("course") if win else None,
+                         "kimarite": race.get("kimarite") or ""})
+    out = {"races": len(rows), "by_phase": {}, "rows": rows[-500:]}
+    for ph in ("all", "pre", "post"):
+        rr = [r for r in rows if ph == "all" or r["phase"] == ph]
+        if not rr:
+            continue
+        n = len(rr)
+        by_pick = []
+        for a in (0, 2, 3, 4, 5):
+            s = [r for r in rr if r["a"] == a]
+            by_pick.append({"a": a, "n": len(s), "hit": round(sum(r["act"] == a for r in s) / len(s) * 100, 1) if s else None,
+                            "base": round(base.get(a, 0) * 100, 1)})
+        why = {}
+        for r in rr:
+            for w in r["why"]:
+                why.setdefault(w, []).append(r)
+        out["by_phase"][ph] = {"races": n, "hit": round(sum(r["a"] == r["act"] for r in rr) / n * 100, 1),
+                               "none_hit": round(sum(r["act"] == 0 for r in rr) / n * 100, 1), "by_pick": by_pick,
+                               "by_why": [{"why": w, "n": len(s), "hit": round(sum(r["a"] == r["act"] for r in s) / len(s) * 100, 1)}
+                                          for w, s in sorted(why.items(), key=lambda x: -len(x[1]))]}
+    # 自動の攻め手予想(保存した予想の post.atk)
+    auto = []
+    for f in sorted(glob.glob(os.path.join(DATA, "pred", "*", "*.json"))):
+        hd = os.path.basename(os.path.dirname(f))
+        try:
+            with open(f, encoding="utf-8") as fp:
+                pr = json.load(fp)
+        except (OSError, ValueError):
+            continue
+        day = day_of(hd)
+        if not day:
+            continue
+        for no, slot in (pr.get("races") or {}).items():
+            p = (slot.get("post") or {}).get("atk")
+            race = day.get("venues", {}).get(pr.get("venue"), {}).get("races", {}).get(str(no))
+            act = attack_of(race) if p and race else None
+            if act is None:
+                continue
+            auto.append((p, act))
+    if auto and base:
+        cls = [0, 2, 3, 4, 5]
+        hit = sum(cls[max(range(5), key=lambda j: p[j])] == act for p, act in auto)
+        strong = [(c, act) for p, act in auto for j, c in enumerate(cls) if c and p[j] >= 1.5 * base[c]]
+        out["auto"] = {"races": len(auto), "top_hit": round(hit / len(auto) * 100, 1),
+                       "strong": len(strong), "strong_hit": round(sum(c == a for c, a in strong) / len(strong) * 100, 1) if strong else None,
+                       "strong_base": round(sum(base[c] for c, _ in strong) / len(strong) * 100, 1) if strong else None}
+    return out
 
 
 def kim4_shapes():
@@ -111,10 +219,11 @@ def main():
             "kim4_pick": {"races": len(gp), "shape_hit": round(sum(r["good_act"] for r in gp) / len(gp) * 100, 1) if gp else None,
                           "kim4_win": round(sum(k4(r) for r in gp) / len(gp) * 100, 1) if gp else None},
             "kim4_all": round(sum(k4(r) for r in rr) / n * 100, 1)}
+    out["attack"] = attack_stats()
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"自分のスリット予想 {len(rows)}レース → {OUT}")
+    print(f"自分のスリット予想 {len(rows)}レース・攻め手予想 {out['attack']['races']}レース → {OUT}")
 
 
 def _plus(hm, minutes):

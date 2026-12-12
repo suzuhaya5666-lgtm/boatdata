@@ -1,7 +1,7 @@
 name: slitpick
 
-# 画面の「スリット予想（自分で予想する）」の「この形を保存」から呼ばれる。選んだ形を data/slitpick に足す。
-run-name: "スリット予想 ${{ inputs.date }} ${{ inputs.venue }} ${{ inputs.race }}R"
+# 画面の「スリット予想（自分で予想する）」の「この形を保存」と「攻め手予想」の「この読みを保存」から呼ばれる。data/slitpick・data/atkpick に足す。
+run-name: "${{ inputs.kind == 'attack' && '攻め手予想' || 'スリット予想' }} ${{ inputs.date }} ${{ inputs.venue }} ${{ inputs.race }}R"
 
 on:
   workflow_dispatch:
@@ -31,6 +31,14 @@ on:
         description: "画面で保存を押した時刻"
         required: false
         default: ""
+      kind:
+        description: "slit(スリットの形) / attack(攻め手)"
+        required: false
+        default: "slit"
+      extra:
+        description: "攻め手のとき {\"a\": 3, \"why\": [...]}。空なら取り消し"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -57,7 +65,9 @@ jobs:
           W: ${{ inputs.w }}
           PHASE: ${{ inputs.phase }}
           AT: ${{ inputs.at }}
+          KIND: ${{ inputs.kind }}
+          EXTRA: ${{ inputs.extra }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          python -u scripts/slitpick.py --date "$D" --venue "$VENUE" --race "$RACE" --lv "$LV" --w "$W" --phase "$PHASE" --at "$AT"
+          python -u scripts/slitpick.py --date "$D" --venue "$VENUE" --race "$RACE" --lv "$LV" --w "$W" --phase "$PHASE" --at "$AT" --kind "$KIND" --extra "$EXTRA"
