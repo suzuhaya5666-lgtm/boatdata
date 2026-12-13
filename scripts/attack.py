@@ -34,6 +34,16 @@ FS = ["avg_st", "ex_st", "slit_own", "slit_late", "slit_out", "slit_in", "f_cnt"
       "straight", "turn", "lap", "tilt", "setsu", "motor_2", "form", "parts", "b_fast"]
 L2 = 0.003
 K3 = ["差し", "まくり", "まくり差し"]
+# スロー・ダッシュ: 本番STで 4〜6コースの平均 − 1〜3コースの平均 が −0.03秒以下ならダッシュ優勢、+0.03秒以上ならスロー優勢、間は互角。
+#  予想は攻め手と同じ材料・同じ形の多項ロジット(3通り)。検証(古い6割で学習・新しい4割 21,763R): AUC スロー優勢0.65・ダッシュ優勢0.66。
+#  ダッシュ優勢の予想が上位5%のレースで実際47%(普段24%)、そのとき4〜6コースの1着は実際32%・出目の予想24%
+#  出目の1着の補正: log(1着) に b[コース] × S(S = ダッシュ優勢の確率 − スロー優勢の確率 を学習側の平均・標準偏差でそろえたもの)。
+#  b は自動の想定スリットの重みごとに検証期間で決めた値(自動スリットと重なる分があるため。重み0.5で +0.0011±0.0007、前後半ともプラス。
+#  重み2ではほぼ0)。手動のスリット予想・スタートの攻め手を選んだときは使わない
+SD_GAP = 0.03
+SD_B = {"0": [-0.0936, -0.0429, 0.016, 0.1131, 0.055, -0.0476], "0.25": [-0.0836, -0.0303, 0.0174, 0.0981, 0.0493, -0.0509],
+        "0.5": [-0.0737, -0.0178, 0.0187, 0.083, 0.0438, -0.054], "1": [-0.054, 0.007, 0.0211, 0.0524, 0.0333, -0.0597],
+        "2": [-0.0151, 0.0559, 0.025, -0.0104, 0.0144, -0.0698]}
 
 
 def st_of(s):
@@ -78,6 +88,7 @@ def arrays():
 
 def labels(n):
     atk = np.full(n, -1)
+    sdl = np.full(n, -1)   # スロー・ダッシュ: 0 スロー優勢・1 互角・2 ダッシュ優勢
     for i, (code, day, no, _, _) in enumerate(m.ROWMETA):
         d = m._days.get(day.isoformat()) or {"venues": {}}
         r = d["venues"].get(code, {}).get("races", {}).get(str(no), {})
@@ -88,7 +99,9 @@ def labels(n):
         lead = {c: st[c - 1] - st[c] for c in range(2, 6)}
         cand = {c: v for c, v in lead.items() if v >= LEAD - 1e-9}
         atk[i] = max(cand, key=lambda c: (cand[c], -c)) if cand else 0
-    return atk
+        dd = (st[4] + st[5] + st[6]) / 3 - (st[1] + st[2] + st[3]) / 3
+        sdl[i] = 2 if dd <= -SD_GAP + 1e-9 else 0 if dd >= SD_GAP - 1e-9 else 1
+    return atk, sdl
 
 
 WARN_DEF = [0.063, 0.017, 0.15, 0.0]
@@ -177,10 +190,10 @@ def design(Z, KR, lr_mean=None, W=None, w_mu=None, w_sd=None):
     return np.nan_to_num(np.concatenate(cols, 1)), lr_mean, w_mu, w_sd
 
 
-def fit(X, y, v, nv):
-    """多項ロジット(「なし」を0に固定)。切片は場ごと。係数にL2"""
+def fit(X, y, v, nv, K=None):
+    """多項ロジット(最初の選択肢を0に固定)。切片は場ごと。係数にL2"""
     R, p = X.shape
-    K = len(CL)
+    K = K or len(CL)
     idx = np.arange(R)
 
     def f(t):
@@ -307,7 +320,7 @@ def tables(atk, Y, KY, rows):
 def main():
     t0 = dt.datetime.now()
     Y, Z, H, V, KR, KY, first, last = arrays()
-    atk = labels(len(Y))
+    atk, sdl = labels(len(Y))
     rows = np.where(H & (atk >= 0))[0]
     print(f"攻め手のわかるレース {len(rows)}", {a: int((atk[rows] == a).sum()) for a in CL}, flush=True)
     W = warn_rows(len(Y))
@@ -319,6 +332,17 @@ def main():
     pr = np.exp(s - s.max(1, keepdims=True))
     pr /= pr.sum(1, keepdims=True)
     print(f"学習の当てはまり 対数尤度 {np.log(pr[np.arange(len(y)), y]).mean():.4f}", flush=True)
+    # スロー・ダッシュ
+    ys = sdl[rows]
+    As, Bs = fit(X, ys, V[rows], nv, 3)
+    ss = As[V[rows]] + X @ Bs
+    ps = np.exp(ss - ss.max(1, keepdims=True))
+    ps /= ps.sum(1, keepdims=True)
+    sc = ps[:, 2] - ps[:, 0]
+    print(f"スロー・ダッシュ 学習の当てはまり 対数尤度 {np.log(ps[np.arange(len(ys)), ys]).mean():.4f}", {k: int((ys == k).sum()) for k in range(3)}, flush=True)
+    sd = {"gap": SD_GAP, "coef": Bs.T.round(5).tolist(), "a": {code: As[vi].round(5).tolist() for vi, code in enumerate(m.VCODES)},
+          "s_mu": round(float(sc.mean()), 5), "s_sd": round(float(sc.std()), 5), "b": SD_B,
+          "avg": {code: [round(float((ys[V[rows] == vi] == k).mean()), 4) if (V[rows] == vi).any() else None for k in range(3)] for vi, code in enumerate(m.VCODES)}}
     rw, rk, cnt = tables(atk, Y, KY, rows)
     zs = zsd(Z, V, rows)
     TV = arm_rows(len(Y))
@@ -327,7 +351,7 @@ def main():
            "cls": CL, "count": cnt, "feats": FS, "coef": B.T.round(5).tolist(), "lr_mean": lr_mean.round(5).tolist(),
            "warn_def": WARN_DEF, "warn_mu": w_mu.round(5).tolist(), "warn_sd": w_sd.round(5).tolist(),
            "a": {code: A[vi].round(5).tolist() for vi, code in enumerate(m.VCODES)}, "rw": rw, "rk": rk,
-           "zsd": zs, "turn": turn}
+           "zsd": zs, "turn": turn, "sd": sd}
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, separators=(",", ":"))

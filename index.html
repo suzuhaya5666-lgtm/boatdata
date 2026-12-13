@@ -2987,9 +2987,7 @@ function demeAdjust(q, order, ents, racers, bi, model, race) {
 // 材料は各コースの艇のレース内のz(am.feats の順)と、2〜5コースの差し・まくり・まくり差し率、1コースのやられ率(attack.py の design と同じ並び)。
 // 検証(新しい4割): AUC 2コース0.69・3コース0.68・4コース0.67・5コース0.70(のぞき・凹みの注意の材料を足して少し上がった)。上位3%のレースで実際に攻め手になるのは32〜44%(普段9〜16%)。
 // 出目確率に寄せても良くなる幅が小さい(1着 +0.0017)ので、自動の予想は表示だけ
-function attackPredict(am, model, Z, order, racers, venue, ents, bi) {
-  const a0 = am?.a?.[venue];
-  if (!a0 || !am.coef || !Z) return null;
+function atkX(am, model, Z, order, racers, ents, bi) {
   const x = [];
   for (let k = 1; k <= 6; k++) am.feats.forEach((f) => { const fi = model.features.indexOf(f); x.push(fi >= 0 ? (Z[k]?.[fi] || 0) : 0); });
   const rate = (k, ti) => { const r = racers[order[k]]?.kim; return k === 1 ? r?.c1?.rate?.[ti] : r?.[String(k)]?.rate?.[ti]; };
@@ -3005,10 +3003,41 @@ function attackPredict(am, model, Z, order, racers, venue, ents, bi) {
       v.forEach((val, j) => { const i = (k - 1) * 4 + j; x.push((val - am.warn_mu[i]) / am.warn_sd[i]); });
     }
   }
+  return x;
+}
+function attackPredict(am, model, Z, order, racers, venue, ents, bi) {
+  const a0 = am?.a?.[venue];
+  if (!a0 || !am.coef || !Z) return null;
+  const x = atkX(am, model, Z, order, racers, ents, bi);
   const sc = am.cls.map((_, j) => a0[j] + am.coef[j].reduce((t, b, i) => t + b * x[i], 0));
   const mx = Math.max(...sc), ex = sc.map((v) => Math.exp(v - mx)), sum = ex.reduce((t, v) => t + v, 0);
   const tot = am.count.reduce((t, v) => t + v, 0);
   return am.cls.map((c, j) => ({ c, p: ex[j] / sum, base: am.count[j] / tot }));
+}
+// スロー・ダッシュの予想(attack.json の sd、scripts/attack.py): 本番STで 4〜6コースの平均 − 1〜3コースの平均 が −0.03秒以下ならダッシュ優勢、
+// +0.03秒以上ならスロー優勢。材料は攻め手予想と同じ。検証(新しい4割): AUC スロー優勢0.65・ダッシュ優勢0.66、ダッシュ優勢の予想が上位5%で実際47%(普段24%)
+function sdPredict(am, model, Z, order, racers, venue, ents, bi) {
+  const sd = am?.sd, a0 = sd?.a?.[venue];
+  if (!a0 || !Z) return null;
+  const x = atkX(am, model, Z, order, racers, ents, bi);
+  const sc = sd.coef.map((c, j) => a0[j] + c.reduce((t, b, i) => t + b * x[i], 0));
+  const mx = Math.max(...sc), ex = sc.map((v) => Math.exp(v - mx)), sum = ex.reduce((t, v) => t + v, 0);
+  const p = ex.map((v) => v / sum);
+  return { p, avg: sd.avg?.[venue] || null, S: (p[2] - p[0] - sd.s_mu) / sd.s_sd };
+}
+// 出目の1着に b[コース] × S を足す(対数で)。b は自動の想定スリットの重みごと(重なる分を除いた値)。手動のスリット予想・スタートの攻め手のときは使わない
+// 検証: 自動スリットなしで1着の対数尤度 +0.0020±0.0009、重み0.5で +0.0011±0.0007(前後半ともプラス)、重み2ではほぼ0
+function sdKey(slitTab, manual, warn, lean, atkOn) {
+  if (atkOn || manual?.on) return null;
+  const w = !slitTab ? 0 : slitAutoWarn(slitTab, warn) ? slitAutoW(lean) : (slitTab.auto?.w || 0);
+  return ["0", "0.25", "0.5", "1", "2"].reduce((b, k) => Math.abs(Number(k) - w) < Math.abs(Number(b) - w) ? k : b, "0");
+}
+function sdTri(tri, am, sdp, key) {
+  const b = key != null ? am?.sd?.b?.[key] : null;
+  if (!b || !sdp || !isFinite(sdp.S)) return tri;
+  const out = tri.map((t) => ({ ...t, p: t.p * Math.exp(b[t.c[0] - 1] * sdp.S) }));
+  const sm = out.reduce((a, t) => a + t.p, 0);
+  return out.map((t) => ({ ...t, p: t.p / sm })).sort((x, y) => y.p - x.p);
 }
 // 自分で選んだ攻め手(atk = {on, a: 0(なし)・2〜5, w, why}) を出目確率と予想決まり手に寄せる。
 // 1着コースに「その攻め手のときの1着コースの比」^w、決まり手は1着コースの中の割合の比^min(w,1)(attack.json の rw・rk)。
@@ -3243,7 +3272,9 @@ async function computeDeme(race, lean) {
   const slitW = slitWarnOf(await cached("data/model/slit_warn.json").catch(() => null), order, racers, ents, bi);
   const atkH = hu && !slitH?.on ? state.atks?.[hk] : null, atkTab = atkH?.on ? await cached("data/model/attack.json").catch(() => null) : null, atkOn = atkOk(atkTab, atkH);
   const atkT = hu ? state.atks?.[hk] : null, atkTTab = atkTurnOk(atkT) ? await cached("data/model/kim_table.json").catch(() => null) : null;
-  const tri = atkTurnTri(nobiTri(kimScenario(atkTriAdj(slitPairTri(slitApply(kakeTri(demeTri(eyeQ(adj.q, model, order, hu ? state.eyes?.[hk] : null), model, lean ?? leanOf()), kc), atkOn ? null : slitTab, order, racers, model, slitH, slitW, lean ?? leanOf()), slitTab, slitH), atkTab, atkH), kimTab, hu ? state.kims?.[hk] : null), kimTab, order, hu ? state.nobis?.[hk] : null), atkTTab, atkT)
+  const sdAm = await cached("data/model/attack.json").catch(() => null);
+  const sdP = sdPredict(sdAm, model, adj.Z, order, racers, vc, ents, bi), sdK = lean === 0 || lean === "0" ? null : sdKey(atkOn ? null : slitTab, slitH, slitW, lean ?? leanOf(), atkOn);
+  const tri = atkTurnTri(nobiTri(kimScenario(atkTriAdj(slitPairTri(sdTri(slitApply(kakeTri(demeTri(eyeQ(adj.q, model, order, hu ? state.eyes?.[hk] : null), model, lean ?? leanOf()), kc), atkOn ? null : slitTab, order, racers, model, slitH, slitW, lean ?? leanOf()), sdAm, sdP, sdK), slitTab, slitH), atkTab, atkH), kimTab, hu ? state.kims?.[hk] : null), kimTab, order, hu ? state.nobis?.[hk] : null), atkTTab, atkT)
   let triK = tri;
   if (lean !== 0 && lean !== "0" && kimBuildOn(atkOn, atkT, slitH?.on)) {
     const [kt, km] = await Promise.all([cached("data/model/kim_tri.json").catch(() => null), cached("data/model/kimarite.json").catch(() => null)]);
@@ -3350,8 +3381,10 @@ async function drawDemeTab(v, race, keepPos) {
   const nobi = state.nobis[key] || {}, nobiOn = Object.values(nobi).some((x) => x), nobiUse = human ? nobi : null;
   const slitWarn = slitWarnOf(await cached("data/model/slit_warn.json").catch(() => null), order, racers, ents, bi);
   const atkTurnUse = human ? atkM : null;
-  let triAll = atkTurnTri(nobiTri(kimScenario(atkTriAdj(slitPairTri(slitApply(kakeTri(demeTri(q, model, lean), kakeC), atkOn ? null : slitTab, order, racers, model, slitUse, slitWarn, lean), slitTab, slitUse), atkTab, atkUse), kimTab, kimUse), kimTab, order, nobiUse), kimTab, atkTurnUse);
+  const sdP = sdPredict(atkTab, model, adj.Z, order, racers, state.venue, ents, bi), sdK = sdKey(atkOn ? null : slitTab, slitUse, slitWarn, lean, atkOn);
+  let triAll = atkTurnTri(nobiTri(kimScenario(atkTriAdj(slitPairTri(sdTri(slitApply(kakeTri(demeTri(q, model, lean), kakeC), atkOn ? null : slitTab, order, racers, model, slitUse, slitWarn, lean), atkTab, sdP, sdK), slitTab, slitUse), atkTab, atkUse), kimTab, kimUse), kimTab, order, nobiUse), kimTab, atkTurnUse);
   if (kimUse && kimTab) adj.used.push("決まり手補正");
+  if (sdP && sdK != null && atkTab?.sd?.b?.[sdK]) adj.used.push("スロー・ダッシュ");
   if (nobiOn && human) adj.used.push("伸び");
   const slitSt = slitStOf(order, racers, model);
   const slitSoroi = slitSoroiOf(await cached("data/model/slit_soroi.json").catch(() => null), order, racers, ents, bi, race, state.day?.venues?.[state.venue]?.grade, state.venue);
@@ -3509,6 +3542,16 @@ async function drawDemeTab(v, race, keepPos) {
     const so = slitSoroi;
     const soroiBox = so ? `<div class="meta" style="margin-top:6px"><span>スリットの揃いやすさ <span class="arebadge ${so.label === "揃いやすい" ? "l0" : so.label === "崩れやすい" ? "l2" : "l1"}">${so.label}</span></span><span>全艇並び ${Math.round(so.p6 * 100)}%（普段23%）・1〜4コース並び ${Math.round(so.p4 * 100)}%（普段40%）</span></div>
       <div class="sub" style="font-size:12px">${so.good.length ? `揃う材料: ${so.good.map(esc).join("、")}` : ""}${so.good.length && so.bad.length ? " ／ " : ""}${so.bad.length ? `崩れる材料: ${so.bad.map(esc).join("、")}` : ""}${!so.good.length && !so.bad.length ? "目立つ材料なし" : ""}</div>` : "";
+    const sdBox = (() => {
+      if (!sdP) return "";
+      const av = sdP.avg || [0.367, 0.383, 0.235], nm = ["スロー優勢", "互角", "ダッシュ優勢"];
+      const rd = sdP.p[2] / av[2], rs = sdP.p[0] / av[0];
+      const lab = rd >= 1.6 ? ["ダッシュ寄り", "l2"] : rs >= 1.45 ? ["スロー寄り", "l0"] : ["ふつう", "l1"];
+      const b = sdK != null ? atkTab?.sd?.b?.[sdK] : null;
+      const eff = b ? [1, 4, 5].map((c) => `${c}コース ×${Math.exp(b[c - 1] * sdP.S).toFixed(2)}`).join("・") : "";
+      return `<div class="meta" style="margin-top:6px"><span>スロー・ダッシュ <span class="arebadge ${lab[1]}">${lab[0]}</span></span>${nm.map((x, k) => `<span>${x} ${Math.round(sdP.p[k] * 100)}%（普段${Math.round(av[k] * 100)}%）</span>`).join("")}</div>
+        <div class="sub" style="font-size:12px">${b ? `出目の1着の補正（参考）: ${eff}` : "手動のスリット予想・スタートの攻め手を選んでいるので、出目には入れていません"}。ダッシュ優勢＝本番で4〜6コースの平均STが1〜3コースより0.03秒以上早い（そのとき1コース1着43%・4コース21%、スロー優勢なら69%・4%）。ダッシュ優勢の予想が普段の2倍くらいのレースで、実際は半分弱がダッシュ優勢</div>`;
+    })();
     const stTxt = (x) => x.toFixed(2).replace(/^0/, "");
     const warnBox = slitWarn ? `<div class="meta" style="margin-top:6px"><span class="sub">のぞき・凹みの注意（1〜4コース）</span>${warnList.length ? warnList.map(([c, h]) => `<span>${c}コース ${bb(boatOf(c))} ${h}</span>`).join("") : "<span>目立つ艇なし</span>"}</div>` : "";
     const warnNote = slitWarn ? `<div class="note">揃いやすさは、メンバーの全国勝率・コース別平均ST・凹み率・展示ST・スタートのばらつき・出遅れ率・F持ち・節間STの差や、風・グレード・R番号・場を、数字のまま段階的に効かせて出した全艇並びの確率（上位2割で揃いやすい、下位2割で崩れやすい。過去は揃いやすいで全艇並び33%、崩れやすいで16%）。材料は効いている順に3つまで。注意は、全艇並びを基本に、のぞく・凹むが普段の2倍以上ありそうな艇（％はその確率。普段は凹む9〜13%・のぞく9%、1コースののぞくは18%）。材料はコース別でない平均ST・隣との平均STの差・展示ST・全国勝率・F持ち・スタートのばらつき・出遅れ率（直近60走でSTの真ん中から0.11秒以上遅れた割合）・そのコースの凹み率（直近30走で真ん中から0.05秒以上遅れた割合）・節間の平均STと場全体の平均STの差（節間の走数が多いほど強く効かせる）。過去の検証では、印が付いたレースの実際の凹み・のぞきは2〜3割で、並びのことの方が多いので、展示やスタート練習で最後は判断を。</div>` : "";
@@ -3519,6 +3562,7 @@ async function drawDemeTab(v, race, keepPos) {
         ${slitSt ? slitPic(order, slitSt, (c) => stTxt(slitSt[c - 1])) : ""}
         ${confBox}
         ${soroiBox}
+        ${sdBox}
         ${warnBox}
         <div class="note">想定スリットの絵は、各艇の想定ST（数字）の差をそのまま並べたもの（一番早い艇をスリット線の手前に置いて、0.11秒＝約1艇身）。下の「のぞき・凹みの注意」と同じ判定で1〜4コースの のぞく・並び・凹む の確率を出し、その形ごとの過去の1着率で1着の確率を動かしています（重み${autoW}。予想の寄せ方ごとに、過去の検証で回収率と相性が良かった重み: 正確性重視0.5・本命寄り0.25・中間1・穴寄り2）。×の数字はその比（1より大きいと1着が増える）。注意が付いても実際に凹む・のぞくのは2〜3割なので、動きは小さめ。重みを上げると予想の当たり方（1着の的中）は少し落ちます。「自分で予想する」で、各コースののぞく・凹むを選べます。</div>${warnNote}</div>`;
     }
@@ -3530,6 +3574,7 @@ async function drawDemeTab(v, race, keepPos) {
       <div class="meta"><span>形: <b>${esc(shapeName(lv))}</b></span><span>過去 ${r.n.toLocaleString()}レース${r.detail ? "" : (lv.some((x) => Math.abs(x) === 2) ? "（大きさまで分けた形が少ないので、のぞく・凹むだけの形で）" : "")}</span></div>
       ${manualPic}
       ${soroiBox}
+      ${sdBox}
       <div class="tbl"><table class="cmp"><thead><tr><th>コース</th><th>スタート</th><th>その形の1着率</th></tr></thead><tbody>${rows}</tbody></table></div>
       <div class="pills" style="margin-top:8px"><span class="sub">自信度</span>${[[0.5, "ふつう（重み0.5）"], [1, "自信あり（重み1）"]].map(([x, l]) => `<button class="pill2 ${w === x ? "on" : ""}" data-slw="${x}">${l}</button>`).join("")}</div>
       <div class="note">のぞく・凹むは6艇のSTの真ん中との差で、並びは0.05秒未満、のぞく・凹むは半艇身（0.05〜0.10秒）、大は1艇身以上。形ごとの過去の1着率（2023/11〜・${slitTab.races.toLocaleString()}レース）÷全体の1着率を、出目確率の1着に掛けています（重み1.0でそのまま、0.5で半分）。2・3着の並びと予想決まり手も、その形での過去の並び・決まり手（例: 2凹むで3コースが勝つときはまくり差し64%、1・2凹むならまくり72%）に寄せています。自信度は掛ける強さ（重み）で、ふつう＝0.5、自信あり＝1。過去データでは、本当の形がわかっていても重み1が一番当たり、2以上は悪くなりました（1着・決まり手の当たり方）。読みが半分くらい当たる程度なら0.5、7割くらい当たる自信があるときに1が目安です。選んだ形はこの端末に覚えます。「この形を保存」を押すと、締切前の読みとして記録し、レース後の本番STと照らして読みの当たり方を集計します（集計用の予想の買い目は変わりません）。</div>
