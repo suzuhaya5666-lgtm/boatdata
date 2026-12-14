@@ -209,9 +209,16 @@ def bets(pre, post, po, live=None):
     return out
 
 
+# 集計から外す日: 2026/12/13 10:32〜12/14 18時ごろ、予想の保存(pred.js)がエラーで止まり、展示後の予想が抜けた。
+# 展示前の予想もレース後に作り直したものなので、この2日分は丸ごと外す(予想のファイルは残す)
+EXCLUDE_DAYS = {"20261213", "20261214"}
+
+
 def main():
     days = {}
     for d in sorted(os.listdir(os.path.join(DATA, "pred")) if os.path.isdir(os.path.join(DATA, "pred")) else []):
+        if d in EXCLUDE_DAYS:
+            continue
         races_day = load(os.path.join(DATA, "races", d[:4], f"{d}.json"))
         date = f"{d[:4]}-{d[4:6]}-{d[6:8]}"
         for p in sorted(glob.glob(os.path.join(DATA, "pred", d, "*.json"))):

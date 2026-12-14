@@ -154,6 +154,8 @@ def attack_stats():
     auto = []
     for f in sorted(glob.glob(os.path.join(DATA, "pred", "*", "*.json"))):
         hd = os.path.basename(os.path.dirname(f))
+        if hd in ("20261213", "20261214"):   # 予想の保存が止まっていた2日(pnl.py の EXCLUDE_DAYS と同じ)
+            continue
         try:
             with open(f, encoding="utf-8") as fp:
                 pr = json.load(fp)
