@@ -28,7 +28,7 @@ const NAMES = ["ZERO", "CLS_NUM", "demeQ", "demeAdjust", "featGroups", "defaultM
   // 自動の仮想スリット(画面の出目確率と同じ)
   "SLIT_LV", "slitRatio", "slitStOf", "slitAuto", "slitTri", "SLIT_WARN_X", "SLIT_GAP_K", "slitWarnOf", "SLIT_AUTO_W", "SLIT_AUTO_WS", "slitAutoW", "slitAutoWarn", "SLIT_CONF_HI", "slitConfOf", "slitApply",
   // 攻め手予想(自動、表示と振り返り用。出目には入れない)
-  "attackPredict"];
+  "atkX", "attackPredict"];
 const src = NAMES.map(pick).join("\n");
 var state = {};
 eval(src.replace(/^const /gm, "var "));
