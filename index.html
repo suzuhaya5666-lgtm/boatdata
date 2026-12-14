@@ -180,6 +180,13 @@
   .cnt { color: #98a1ad; }
   td.r1 .pv, td.r1 { }
   td.r1 { background: #ffd8cc; } td.r2 { background: #fff3bf; }
+  .card.folded > :not(h2) { display: none; }
+  h2.foldh { cursor: pointer; }
+  h2.foldh::before { content: "\25BE  "; color: #98a1ad; font-size: 12px; }
+  .card.folded h2.foldh::before { content: "\25B8  "; }
+  .foldsum { display: none; font-size: 12px; font-weight: 400; color: #6b7480; margin-left: 8px; }
+  .card.folded .foldsum { display: inline; }
+  .foldbar { margin: 0 0 8px; }
   td.bad .pv { color: #e03131; }
   td.moved { color: #e03131; font-weight: 800; }
   .new { color: #e03131; font-weight: 800; }
@@ -3027,6 +3034,45 @@ function sdPredict(am, model, Z, order, racers, venue, ents, bi) {
 }
 // 出目の1着に b[コース] × S を足す(対数で)。b は自動の想定スリットの重みごと(重なる分を除いた値)。手動のスリット予想・スタートの攻め手のときは使わない
 // 検証: 自動スリットなしで1着の対数尤度 +0.0020±0.0009、重み0.5で +0.0011±0.0007(前後半ともプラス)、重み2ではほぼ0
+function sdLabel(sdP) {
+  if (!sdP) return null;
+  const av = sdP.avg || [0.367, 0.383, 0.235];
+  return sdP.p[2] / av[2] >= 1.6 ? ["ダッシュ寄り", "l2"] : sdP.p[0] / av[0] >= 1.45 ? ["スロー寄り", "l0"] : ["ふつう", "l1"];
+}
+// 出目確率タブのカードを見出しで開いたり閉じたりする(並びは変えない)。出目確率そのものと、出目を直接動かす寄せ方・頭固定は閉じない。
+// 開き閉じはカードごとに覚える(この端末だけ)。閉じたときは見出しに中身の状態を一言出す
+const FOLD_NO = new Set(["予想の寄せ方", "各艇の着順確率", "頭固定", "3連単ランキング", "2連単", "3連複", "2連複"]);
+const FOLD_DEF = new Set(["計算に使う材料", "各艇の査定", "計算のしかた"]);
+const foldState = () => { try { return JSON.parse(store.get("demeFold") || "{}") || {}; } catch (e) { return {}; } };
+function foldCards(root, sums) {
+  const st = foldState(), cards = [];
+  root.querySelectorAll(":scope > .card").forEach((card) => {
+    const h = card.querySelector(":scope > h2");
+    if (!h) return;
+    const key = h.textContent.trim().split(/[（(\s]/)[0];
+    if (!key || FOLD_NO.has(key)) return;
+    cards.push([card, key]);
+    h.classList.add("foldh");
+    if (sums?.[key]) { const sp = document.createElement("span"); sp.className = "foldsum"; sp.textContent = sums[key]; h.appendChild(sp); }
+    card.classList.toggle("folded", !!(st[key] ?? FOLD_DEF.has(key)));
+    h.onclick = (e) => {
+      if (e.target.closest("button,a,input,select")) return;
+      const now = !card.classList.contains("folded");
+      card.classList.toggle("folded", now);
+      const s2 = foldState(); s2[key] = now; store.set("demeFold", JSON.stringify(s2));
+    };
+  });
+  if (!cards.length) return;
+  const bar = document.createElement("div");
+  bar.className = "pills foldbar";
+  bar.innerHTML = '<button class="pill2" data-fold="open">全部開く</button><button class="pill2" data-fold="close">全部閉じる</button>';
+  root.insertBefore(bar, root.firstChild);
+  bar.querySelectorAll("[data-fold]").forEach((b) => b.onclick = () => {
+    const c = b.dataset.fold === "close", s2 = foldState();
+    cards.forEach(([card, k]) => { card.classList.toggle("folded", c); s2[k] = c; });
+    store.set("demeFold", JSON.stringify(s2));
+  });
+}
 function sdKey(slitTab, manual, warn, lean, atkOn) {
   if (atkOn || manual?.on) return null;
   const w = !slitTab ? 0 : slitAutoWarn(slitTab, warn) ? slitAutoW(lean) : (slitTab.auto?.w || 0);
@@ -3455,15 +3501,19 @@ async function drawDemeTab(v, race, keepPos) {
     const pc = (x) => `${(x * 100).toFixed(1)}%`;
     const nm = (c) => c === 0 ? "なし（揃う）" : `${c}コース`;
     const sgn = (x) => x == null ? "−" : `${x >= 0 ? "+" : ""}${x.toFixed(0)}`;
+    const sRank = (atkAuto || []).filter((r) => r.c).map((r) => r.p).sort((x, y) => y - x);
+    const sCls = (r) => !r.c ? "" : r.p === sRank[0] ? "r1" : r.p === sRank[1] ? "r2" : "";
     const autoTbl = atkAuto ? `<div class="tbl"><table class="cmp"><thead><tr><th>攻め手</th><th>艇</th><th>確率</th><th>普段の何倍</th></tr></thead><tbody>${atkAuto.map((r) => {
       const x = r.p / r.base, strong = r.c && x >= 1.5;
-      return `<tr><td>${strong ? "<b>" : ""}${nm(r.c)}${strong ? "</b>" : ""}</td><td>${r.c ? bb(order[r.c]) : ""}</td><td>${pc(r.p)}</td><td>${strong ? "<b>" : ""}×${x.toFixed(2)}${strong ? "</b>" : ""}</td></tr>`;
+      return `<tr><td class="${sCls(r)}">${strong ? "<b>" : ""}${nm(r.c)}${strong ? "</b>" : ""}</td><td>${r.c ? bb(order[r.c]) : ""}</td><td class="${sCls(r)}">${pc(r.p)}</td><td>${strong ? "<b>" : ""}×${x.toFixed(2)}${strong ? "</b>" : ""}</td></tr>`;
     }).join("")}</tbody></table></div>` : '<div class="note">材料がそろわないので自動の予想は出せません。</div>';
     const au = atkPickStat?.auto;
     const autoStat = au?.races ? `<div class="note">自動の予想の実績（保存した予想 ${au.races}レース）: 一番ありそうな攻め手の当たり ${au.top_hit}%。${au.strong ? `普段の1.5倍以上と出たコース（${au.strong}件）が実際に攻め手になった割合 ${au.strong_hit}%（普段なら ${au.strong_base}%）。` : ""}</div>` : "";
     const tr = turnRows();
     const w1 = devOf(1, "nat_win", false);
-    const turnTbl = tr ? `<div class="tbl"><table class="cmp"><thead><tr><th>艇</th><th>攻めて勝つ</th><th>うちまくり系</th><th>腕</th><th>モーター偏差値</th><th>展示偏差値（内との差）</th><th>平均ST（内との差）</th><th>攻め力（過去の成功）</th></tr></thead><tbody>${tr.map((r) => `<tr><td>${r.k} ${bb(order[r.k])}</td><td>${pc(r.p)}</td><td>${pc(r.pm)}</td><td>${r.arm ? `${(r.arm[0] * 100).toFixed(1)}%（×${r.armX.toFixed(1)}）` : "−"}</td><td>${r.mo != null ? r.mo.toFixed(0) : "−"}</td><td>${r.ex != null ? `${r.ex.toFixed(0)}（${sgn(r.exD)}）` : "−"}</td><td>${sgn(r.stD)}</td><td>${r.lv != null ? `${r.lv >= 6 ? "<b>" : ""}${"■".repeat(r.lv)}${"□".repeat(8 - r.lv)} ${r.lv}${r.lv >= 6 ? "</b>" : ""}${r.lvRate != null ? `（${pc(r.lvRate)}）` : ""}` : "−"}</td></tr>`).join("")}</tbody></table></div>
+    const tRank = (tr || []).map((r) => r.p).sort((x, y) => y - x);
+    const tCls = (r) => r.p === tRank[0] ? "r1" : r.p === tRank[1] ? "r2" : "";
+    const turnTbl = tr ? `<div class="tbl"><table class="cmp"><thead><tr><th>艇</th><th>攻めて勝つ</th><th>うちまくり系</th><th>腕</th><th>モーター偏差値</th><th>展示偏差値（内との差）</th><th>平均ST（内との差）</th><th>攻め力（過去の成功）</th></tr></thead><tbody>${tr.map((r) => `<tr><td class="${tCls(r)}">${r.k} ${bb(order[r.k])}</td><td class="${tCls(r)}">${pc(r.p)}</td><td>${pc(r.pm)}</td><td>${r.arm ? `${(r.arm[0] * 100).toFixed(1)}%（×${r.armX.toFixed(1)}）` : "−"}</td><td>${r.mo != null ? r.mo.toFixed(0) : "−"}</td><td>${r.ex != null ? `${r.ex.toFixed(0)}（${sgn(r.exD)}）` : "−"}</td><td>${sgn(r.stD)}</td><td>${r.lv != null ? `${r.lv >= 6 ? "<b>" : ""}${"■".repeat(r.lv)}${"□".repeat(8 - r.lv)} ${r.lv}${r.lv >= 6 ? "</b>" : ""}${r.lvRate != null ? `（${pc(r.lvRate)}）` : ""}` : "−"}</td></tr>`).join("")}</tbody></table></div>
       <div class="note">1コースの勝率偏差値 ${w1 != null ? w1.toFixed(0) : "−"}${w1 != null ? (w1 >= 55 ? "（強い: 外の攻めは決まりにくい）" : w1 <= 45 ? "（弱い: 外の攻めが決まりやすい）" : "") : ""}。${(() => { const g = state.day?.venues?.[state.venue]?.grade; const gn = typeof g === "string" ? g : g?.grade; return gn === "SG" || gn === "G1" ? "SG・G1は攻めが決まる割合が一般戦の半分ほど。" : ""; })()}${ATK_VENUE_HINT[state.venue] ? `この場は${ATK_VENUE_HINT[state.venue]}。` : ""}</div>` : "";
     const m0 = atkM || { on: false, type: "start", a: null, w: 0.5, why: [] };
     const type = m0.type || "start", on = !!m0.on && m0.a != null, w = m0.w ?? 0.5, why = m0.why || [];
@@ -3502,7 +3552,7 @@ async function drawDemeTab(v, race, keepPos) {
       ${late ? '<div class="note">締切を過ぎています。締切後の保存は集計に使いません。</div>' : ""}
       ${type === "start" ? stat : tstat}${atkNote}</div>`;
   };
-  const atkNote = `<div class="note">スタートの攻め手は、本番のスリットで、すぐ内の艇より0.05秒（半艇身）以上早く出た艇（2〜5コース。何艇かいれば内との差が一番大きい艇、いなければ「なし」）。自動の予想は過去${(atkTab?.races || 0).toLocaleString()}レースで作り、各コースの上位3%のレースで実際に攻め手になるのは30〜43%（普段9〜16%）。出目確率に入れても良くなる幅が小さいので表示だけです。<br>1マークの攻め手は、スタートが揃っても全速ターンで攻めて勝つ艇。「攻めて勝つ」は予想決まり手の差し・まくり・まくり差しの合計で、もう出目確率に入っています。腕は、スリットが内より出ていないレースでまくり・まくり差しで勝った割合（×は全体の何倍）。偏差値は場ごと（50が普通、高いほど速い）。攻め力は、腕・モーター・展示・平均STの内との差をそれぞれ3段（下・中・上）にして足した0〜8の段で、（ ）はその段の艇が過去に まくり・まくり差しで勝った割合（3コースなら段0で約2%、段8で約23%）。同じ「腕あり」でもモーターや展示しだいで段が変わります。今の予想もこの段に合わせてよく上がっていて（3コース 段8の予想23.8%・実際25.1%）、出目確率にはもう入っています。腕のある選手が攻めて勝つ割合は、展示・平均STが内より良いと約2倍、1コースが強い・SG・G1だと半分ほどになる（過去の集計。これらは出目確率にもう入っていて、上乗せの補正はしない）。<br>自分で選ぶと出目確率に寄せます（スタート: その攻め手のときの過去の1着・決まり手の割合、1マーク: その艇がその攻め方で勝つ確率に倍率）。攻め手を選ぶと、2・3着は「決まり手から組む」形に切り替わります（1着の艇×予想決まり手ごとに、その展開の過去の2・3着の並びで組み直して足し合わせる。逃げ以外で決まったレースで当たり方がはっきり良く、逃げで決まったレースでは正確性重視の方が良いので、攻めを読んだときだけ使う）。自分のスリット予想を使っているときは切り替えません。保存すると、レース後に読みの当たり方を理由ごとにも集計します。</div>`;
+  const atkNote = `<div class="note">どちらの表も、一番攻め手になりそうな艇を赤、2番目を黄にしています。<br>スタートの攻め手は、本番のスリットで、すぐ内の艇より0.05秒（半艇身）以上早く出た艇（2〜5コース。何艇かいれば内との差が一番大きい艇、いなければ「なし」）。自動の予想は過去${(atkTab?.races || 0).toLocaleString()}レースで作り、各コースの上位3%のレースで実際に攻め手になるのは30〜43%（普段9〜16%）。出目確率に入れても良くなる幅が小さいので表示だけです。<br>1マークの攻め手は、スタートが揃っても全速ターンで攻めて勝つ艇。「攻めて勝つ」は予想決まり手の差し・まくり・まくり差しの合計で、もう出目確率に入っています。腕は、スリットが内より出ていないレースでまくり・まくり差しで勝った割合（×は全体の何倍）。偏差値は場ごと（50が普通、高いほど速い）。攻め力は、腕・モーター・展示・平均STの内との差をそれぞれ3段（下・中・上）にして足した0〜8の段で、（ ）はその段の艇が過去に まくり・まくり差しで勝った割合（3コースなら段0で約2%、段8で約23%）。同じ「腕あり」でもモーターや展示しだいで段が変わります。今の予想もこの段に合わせてよく上がっていて（3コース 段8の予想23.8%・実際25.1%）、出目確率にはもう入っています。腕のある選手が攻めて勝つ割合は、展示・平均STが内より良いと約2倍、1コースが強い・SG・G1だと半分ほどになる（過去の集計。これらは出目確率にもう入っていて、上乗せの補正はしない）。<br>自分で選ぶと出目確率に寄せます（スタート: その攻め手のときの過去の1着・決まり手の割合、1マーク: その艇がその攻め方で勝つ確率に倍率）。攻め手を選ぶと、2・3着は「決まり手から組む」形に切り替わります（1着の艇×予想決まり手ごとに、その展開の過去の2・3着の並びで組み直して足し合わせる。逃げ以外で決まったレースで当たり方がはっきり良く、逃げで決まったレースでは正確性重視の方が良いので、攻めを読んだときだけ使う）。自分のスリット予想を使っているときは切り替えません。保存すると、レース後に読みの当たり方を理由ごとにも集計します。</div>`;
   // 自分のスリット予想の保存の状態と「この形を保存」ボタン
   const slitSaveBox = (lv, w) => {
     const sv = slitSaved, st = state.slitSaving?.[key];
@@ -3545,8 +3595,7 @@ async function drawDemeTab(v, race, keepPos) {
     const sdBox = (() => {
       if (!sdP) return "";
       const av = sdP.avg || [0.367, 0.383, 0.235], nm = ["スロー優勢", "互角", "ダッシュ優勢"];
-      const rd = sdP.p[2] / av[2], rs = sdP.p[0] / av[0];
-      const lab = rd >= 1.6 ? ["ダッシュ寄り", "l2"] : rs >= 1.45 ? ["スロー寄り", "l0"] : ["ふつう", "l1"];
+      const lab = sdLabel(sdP);
       const b = sdK != null ? atkTab?.sd?.b?.[sdK] : null;
       const eff = b ? [1, 4, 5].map((c) => `${c}コース ×${Math.exp(b[c - 1] * sdP.S).toFixed(2)}`).join("・") : "";
       return `<div class="meta" style="margin-top:6px"><span>スロー・ダッシュ <span class="arebadge ${lab[1]}">${lab[0]}</span></span>${nm.map((x, k) => `<span>${x} ${Math.round(sdP.p[k] * 100)}%（普段${Math.round(av[k] * 100)}%）</span>`).join("")}</div>
@@ -3797,6 +3846,25 @@ async function drawDemeTab(v, race, keepPos) {
       ${coefTable({ ...model, ...(model.combos?.[state.featMask ?? defaultMask(model)] || {}) }, race)}
       <div class="tbl">${weightTable(model)}</div>
     </div>`;
+  foldCards($("view-race"), (() => {
+    const pcs = (x) => `${Math.round(x * 100)}%`;
+    const sl = sdLabel(sdP);
+    let atk = "";
+    if (atkM?.on && atkM.a != null) atk = (atkM.type || "start") === "turn" ? `自分の読み 1マーク ${atkM.a}コース ${atkM.t || ""}${atkM.f ? `（×${atkM.f}）` : ""}` : `自分の読み スタート ${atkM.a === 0 ? "なし" : `${atkM.a}コース`}（${atkM.w === 1 ? "自信あり" : "ふつう"}）`;
+    else {
+      const s1 = (atkAuto || []).filter((r) => r.c).sort((x, y) => y.p - x.p)[0], t1 = (turnRows() || []).slice().sort((x, y) => y.p - x.p)[0];
+      atk = [s1 ? `スタート ${s1.c}コース ${pcs(s1.p)}` : "", t1 ? `1マーク ${t1.k}コース ${pcs(t1.p)}` : ""].filter(Boolean).join("・");
+    }
+    if (kimBuild && kimPredH) atk += " → 決まり手から組む";
+    return {
+      "進入": custom ? "入れ替えあり" : baseLabel,
+      "スリット予想": `${slitUse?.on ? `自分の予想を使用中（重み${slitM.w}）` : "自動の想定スリット"}${sl ? ` ／ スロー・ダッシュ ${sl[0]}` : ""}`,
+      "攻め手予想": atk,
+      "目展示補正": eyeOn || nobiOn ? "付けている" : "なし",
+      "決まり手補正": kimSc ? `${kimSc.c}コース ${kimSc.k}` : "なし",
+      "人力補正": human ? "使う" : "使わない",
+    };
+  })());
   if (keepY != null) window.scrollTo(0, keepY);
 
   $("view-race").querySelectorAll("[data-slot]").forEach((b) => b.onclick = () => {
