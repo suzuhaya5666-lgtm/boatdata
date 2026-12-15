@@ -2699,8 +2699,16 @@ async function drawExhTab(v, race, keepPos) {
   const keepY = keepPos ? window.scrollY : null;
   if (!keepPos) loading();
   const hd = state.date.replace(/-/g, "");
-  const [bi, hensa] = await Promise.all([getBefore(hd, state.venue, race.no), cached("data/model/hensa.json")]);
+  const [bi, hensa, rfs] = await Promise.all([getBefore(hd, state.venue, race.no), cached("data/model/hensa.json"),
+    Promise.all(race.entries.map((e) => cached(`data/stats/racers/${e.regno}.json`).catch(() => null)))]);
   if (state.dtab !== "exh") return;
+  const exqOf = Object.fromEntries(race.entries.map((e, i) => [e.boat, rfs[i]?.exq || null]));
+  const exqTd = (bt) => {
+    const q = exqOf[bt];
+    if (!q || !(q[1] >= 20)) return "<td>-</td>";
+    const l = q[0] >= 0.3 ? "出やすい" : q[0] <= -0.3 ? "出にくい" : "ふつう";
+    return `<td>${l}<br><small class="cnt">${(50 + 10 * q[0]).toFixed(0)}</small></td>`;
+  };
   const ents = Object.fromEntries(race.entries.map((e) => [e.boat, e]));
   const hasResult = race.entries.some((e) => e.course);
 
@@ -2758,6 +2766,7 @@ async function drawExhTab(v, race, keepPos) {
     return `<tr>
       <td class="${moved ? "moved" : ""}">${order ? o.course : "-"}</td>${lane(e)}
       <td class="${rcls(x)}">${x != null ? x.toFixed(2) : "-"}${x != null && x !== best ? `<br><small class="cnt">+${(x - best).toFixed(2)}</small>` : ""}</td>
+      ${exqTd(o.boat)}
       ${orgTd(o.boat)}
       ${hv ? (() => { const x = hv[o.boat].sum ?? hv[o.boat].each[0]; return `<td class="${hcls(x)}">${x != null ? x.toFixed(1) : "-"}</td>`; })() : ""}
       <td>${o.st ? esc(o.st) : "-"}</td>
@@ -2778,11 +2787,11 @@ async function drawExhTab(v, race, keepPos) {
     <div class="card">
       <h2>展示情報</h2>
       ${wline}
-      <div class="tbl"><table class="cmp exh"><thead><tr><th>コース</th><th>枠</th><th>選手</th><th>展示<br>タイム</th>${org ? OK.map(([, l]) => `<th>${l}</th>`).join("") : ""}${hv ? (hv[1].sum != null ? "<th>合計<br>偏差値</th>" : "<th>展示<br>偏差値</th>") : ""}
+      <div class="tbl"><table class="cmp exh"><thead><tr><th>コース</th><th>枠</th><th>選手</th><th>展示<br>タイム</th><th>いつもの<br>展示</th>${org ? OK.map(([, l]) => `<th>${l}</th>`).join("") : ""}${hv ? (hv[1].sum != null ? "<th>合計<br>偏差値</th>" : "<th>展示<br>偏差値</th>") : ""}
         <th>${order === bi?.start ? "展示ST" : "ST"}</th><th>チルト</th><th>プロペラ</th><th>部品交換</th><th>体重</th></tr></thead>
         <tbody>${rows}</tbody></table></div>
       <div class="orow"><span class="otime">${bi ? `取得 ${esc(bi.fetched || "")}${bi.complete ? "" : "（途中）"}` : "未取得"}</span><button class="pill2" id="ereload">⟳ 展示取得</button></div>
-      <div class="note">${order ? `並びは${orderLabel}のコース順です（号艇の数字はそのまま）。` : ""}展示タイムは1番を赤、2番を黄。${org ? "一周・まわり足・直線は場独自の計測（オリジナル展示）で、どれも小さいほど良く、1番を赤、2番を黄。" : ""}${hv ? (hv[1].sum != null ? "合計偏差値は、展示タイムとオリジナル展示3つをコースの平均との差にしてから、このレースの6艇の中で比べたもの" : "展示偏差値は、展示タイムをコースの平均との差にしてから、このレースの6艇の中で比べたもの") + "（50が平均、速いほど高い）。60以上は濃い赤、55以上は赤、45未満は青。" : ""}${status}</div>
+      <div class="note">${order ? `並びは${orderLabel}のコース順です（号艇の数字はそのまま）。` : ""}展示タイムは1番を赤、2番を黄。いつもの展示は、その選手の過去の展示タイムがレースの中でどれくらい速いか（偏差値、50がふつう）で、タイムが出やすい選手・出にくい選手。いつも出にくい選手は、展示が悪くても予想より少し着に残り、いつも出やすい選手の展示が悪いときは本当に危ない（出目確率に補正を入れています）。${org ? "一周・まわり足・直線は場独自の計測（オリジナル展示）で、どれも小さいほど良く、1番を赤、2番を黄。" : ""}${hv ? (hv[1].sum != null ? "合計偏差値は、展示タイムとオリジナル展示3つをコースの平均との差にしてから、このレースの6艇の中で比べたもの" : "展示偏差値は、展示タイムをコースの平均との差にしてから、このレースの6艇の中で比べたもの") + "（50が平均、速いほど高い）。60以上は濃い赤、55以上は赤、45未満は青。" : ""}${status}</div>
     </div>${hz ? hensaCard(hz, hv, courseOf) : ""}`;
   if (keepY != null) window.scrollTo(0, keepY);
   $("view-race").querySelectorAll("[data-hkey]").forEach((b) => b.onclick = () => { state.hensaKey = b.dataset.hkey; drawExhTab(v, race, true); });
@@ -3096,6 +3105,18 @@ function kabeKim(pr, kb) {
   const sm = out.reduce((a, r) => a + r.p, 0);
   return out.map((r) => ({ ...r, p: r.p / sm }));
 }
+// 展示のクセ: 選手のいつもの展示の速さ(scripts/stats.py の racers.exq、+なら速い)。3連単の各目に exp(w1×クセ[1着] + w2×クセ[2着] + w3×クセ[3着])。
+// いつもタイムが出にくい選手は少し上げ、出やすい選手は少し下げる(今日の展示を、その選手のいつもと比べて見るのと同じ)。係数は寄せ方ごとに検証期間全体で決めた値
+// 検証(2025/10〜2026/12・22,053R、前半で決めて後半で確かめるを入れ替え): 3連単の対数尤度 補正なし +0.0021・本命寄り +0.0017・中間 +0.0019・正確性重視 +0.0015・決まり手から組む +0.0016(どれも±0.0008〜0.0009、前後半ともプラス)
+const KUSE_W = { "0": [-0.1988, -0.1686, -0.1141], "1": [-0.1819, -0.1526, -0.1095], "0.5": [-0.1902, -0.1607, -0.1121], "acc": [-0.1744, -0.1445, -0.1065], "kim": [-0.187, -0.138, -0.1041] };
+const kuseOf = (racers, order) => [0, 1, 2, 3, 4, 5, 6].map((c) => c ? (racers?.[order[c]]?.exq?.[0] ?? 0) : 0);
+function kuseTri(tri, kq, key) {
+  const w = KUSE_W[key === "acc" || key === "kim" ? key : String(Number(key))];
+  if (!w || !kq || !tri?.length) return tri;
+  const out = tri.map((t) => ({ ...t, p: t.p * Math.exp(w[0] * kq[t.c[0]] + w[1] * kq[t.c[1]] + w[2] * kq[t.c[2]]) }));
+  const sm = out.reduce((a, t) => a + t.p, 0);
+  return out.map((t) => ({ ...t, p: t.p / sm })).sort((x, y) => y.p - x.p);
+}
 function sdLabel(sdP) {
   if (!sdP) return null;
   const av = sdP.avg || [0.367, 0.383, 0.235];
@@ -3390,6 +3411,10 @@ async function computeDeme(race, lean) {
     const pr = kt && km ? kabeKim(kimPredict(km, model, adj.Z, order, racers, ents[order[3]]?.class), kabeOf(racers, order)) : null;
     if (pr) triK = kimBuildTri(tri, demeTri(eyeQ(adj.q, model, order, hu ? state.eyes?.[hk] : null), model, "0"), kimAlign(atkTurnKim(atkKimAdj(pr, atkTab, atkH), atkT), tri), kt);
   }
+  if (lean !== 0 && lean !== "0") {
+    const L = lean ?? leanOf();
+    triK = kuseTri(triK, kuseOf(racers, order), triK !== tri ? "kim" : L === "kim" ? "acc" : L);
+  }
   const triB = triK.map((t) => ({ b: t.c.map((c) => order[c]), p: t.p }));
   const prob = {};  // 券種 -> {組番: 確率}
   const add = (bet, k, p) => { (prob[bet] = prob[bet] || {})[k] = (prob[bet][k] || 0) + p; };
@@ -3543,6 +3568,11 @@ async function drawDemeTab(v, race, keepPos) {
     triAlt = kimBuildTri(triAll, kimBase, kimPredH, kimTriTab);
     altLabel = "決まり手から組む";
   }
+  // 展示のクセ(寄せ方ごとの係数)。比べる出目にも同じようにかける
+  { const kq = kuseOf(racers, order), baseKey = lean === "kim" ? "acc" : lean;
+    triAll = kuseTri(triAll, kq, kimBuild ? "kim" : baseKey);
+    if (triAlt) triAlt = kuseTri(triAlt, kq, kimBuild ? baseKey : "kim");
+    if (kq.some((x) => x)) adj.used.push("展示のクセ"); }
   // 攻め手予想のカード: 自動(表示だけ) と 自分で選ぶ攻め手(理由つきで保存できる)
   const atkAuto = attackPredict(atkTab, model, adj.Z, order, racers, state.venue, ents, bi);
   // 1マークの攻め手: 各艇の「差し・まくり・まくり差しで勝つ確率」(予想決まり手、出目の1着率にそろえたもの)、腕、条件(場ごとの偏差値)

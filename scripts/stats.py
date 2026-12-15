@@ -396,6 +396,9 @@ def main():
     # 壁: 2コースのとき3コースが、3コースのとき4コースが、まくり・まくり差しで勝った割合 [回数, 勝ち](外にまくられやすいか)
     # 検証(新しい4割 約2.2万R): 上位1割の選手が内にいると外のまくり系は予想より1.5〜2pt多く、下位1割なら1〜1.5pt少ない
     kabe = {2: collections.defaultdict(lambda: [0, 0]), 3: collections.defaultdict(lambda: [0, 0])}
+    # 展示のクセ: レース内の展示タイムの速さ(z、速いほど+)の合計と回数。いつも展示タイムが出にくい選手は、展示が悪くても予想より残る
+    # 検証(新しい4割 約2.2万R): 3連単の対数尤度 正確性重視 +0.0015±0.0008、補正なし +0.0021 など寄せ方すべてで良くなる
+    exq = collections.defaultdict(lambda: [0.0, 0])
     prof = {}   # 選手の級別・支部・年齢など(出走表に載った一番新しい値)
     for date, code, race, ents, cat in races:
         km = race.get("kimarite")
@@ -403,6 +406,15 @@ def main():
         c1won = winner is not None and winner["course"] == 1
         sts = [st_value(e.get("st")) for e in ents]   # 6艇そろったレースだけ、STの中央値との差(スタート安定率・出遅れ率用)
         smed = (sorted(sts)[2] + sorted(sts)[3]) / 2 if len(ents) == 6 and all(x is not None for x in sts) and not any(e.get("status") for e in ents) else None
+        exv = [(e["regno"], float(e["exh"])) for e in ents if e.get("exh")]
+        if len(exv) >= 5:
+            xs = [x for _, x in exv]
+            mu = sum(xs) / len(xs)
+            sd = (sum((x - mu) ** 2 for x in xs) / len(xs)) ** 0.5
+            if sd > 0:
+                for rg, x in exv:
+                    exq[rg][0] += -(x - mu) / sd
+                    exq[rg][1] += 1
         if code != "02":
             csx = {e["course"]: e for e in ents}
             if sorted(csx) == [1, 2, 3, 4, 5, 6] and winner is not None:
@@ -512,7 +524,9 @@ def main():
               # 壁 [2コースの率(全体へ40走分寄せる), 2コースの回数, 3コースの率, 3コースの回数, 全体の率(2), 全体の率(3)]
               "kabe": [round((kabe[2][regno][1] + KIM_M * kabe_g[2]) / (kabe[2][regno][0] + KIM_M), 4), kabe[2][regno][0],
                        round((kabe[3][regno][1] + KIM_M * kabe_g[3]) / (kabe[3][regno][0] + KIM_M), 4), kabe[3][regno][0],
-                       round(kabe_g[2], 4), round(kabe_g[3], 4)]}
+                       round(kabe_g[2], 4), round(kabe_g[3], 4)],
+              # 展示のクセ [いつもの展示の速さ(10走分0へ寄せる、+なら速い), 回数]
+              "exq": [round(exq[regno][0] / (exq[regno][1] + 10), 4), exq[regno][1]]}
         with open(os.path.join(DATA, "stats", "racers", f"{regno}.json"), "w", encoding="utf-8") as f:
             json.dump(rr, f, ensure_ascii=False, separators=(",", ":"))
         pf = rr["prof"] or {}
