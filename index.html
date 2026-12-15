@@ -2352,8 +2352,8 @@ function slitKimAdj(pred, tab, manual) {
 // 重みは予想の寄せ方ごとに、検証(2025/11〜・9,255R)で回収率と相性が良かったもの。本命寄り0.25(強くすると絞り込み・上位5点が下がる)、
 // 中間1(穴12点 +6pt)、穴寄り2(穴12点 +6pt・予想×オッズ1.3以上 +3pt)。予想の保存(pred.js)は寄せなしの出目なので穴寄りと同じ2
 const SLIT_AUTO_W = 0.5;
-const SLIT_AUTO_WS = { "acc": 0.5, "1": 0.25, "0.5": 1, "0": 2 };
-const slitAutoW = (lean) => SLIT_AUTO_WS[lean === "acc" ? "acc" : String(Number(lean ?? 0.5))] ?? SLIT_AUTO_W;
+const SLIT_AUTO_WS = { "acc": 0.5, "kim": 0.5, "1": 0.25, "0.5": 1, "0": 2 };
+const slitAutoW = (lean) => SLIT_AUTO_WS[lean === "acc" || lean === "kim" ? lean : String(Number(lean ?? 0.5))] ?? SLIT_AUTO_W;
 function slitAutoWarn(tab, warn) {
   const t = tab?.auto4;
   if (!t || !warn?.length) return null;
@@ -3298,7 +3298,8 @@ function biasFor(cb, race, fem) {
 // 予想の寄せ方: 本命寄り = 1着×2着などの結びつきの補正を全部、中間 = 半分、穴寄り = 補正なし(今までの出目確率)
 // 正確性重視 = 着順が一番当たる形。補正表を pair.pow 乗(学習で決める。なければ1.5)、自動スリット0.5。
 //   2025/11〜・7,847R で 3連単の対数尤度 本命寄り −3.7470 → −3.7431(前半・後半とも一番)。2026/12/11 に追加
-const LEANS = [["acc", "正確性重視"], ["1", "本命寄り"], ["0.5", "中間"], ["0", "穴寄り"]];
+// 決まり手から組む = 1着は補正なしの出目(自動スリット0.5)、2・3着は予想決まり手の展開ごとに組み直す(kimBuildTri)。2026/12/15 に寄せ方として選べるようにした
+const LEANS = [["acc", "正確性重視"], ["kim", "決まり手から組む"], ["1", "本命寄り"], ["0.5", "中間"], ["0", "穴寄り"]];
 const leanOf = () => { const v = state.lean ?? store.get("lean") ?? "0.5"; return LEANS.some((x) => x[0] === v) ? v : "0.5"; };
 function demeTri(q, model, lean) {
   const out = [];
@@ -3346,9 +3347,9 @@ async function computeDeme(race, lean) {
   const atkT = hu ? state.atks?.[hk] : null, atkTTab = atkTurnOk(atkT) ? await cached("data/model/kim_table.json").catch(() => null) : null;
   const sdAm = await cached("data/model/attack.json").catch(() => null);
   const sdP = sdPredict(sdAm, model, adj.Z, order, racers, vc, ents, bi), sdK = lean === 0 || lean === "0" ? null : sdKey(atkOn ? null : slitTab, slitH, slitW, lean ?? leanOf(), atkOn);
-  const tri = atkTurnTri(nobiTri(kimScenario(atkTriAdj(slitPairTri(sdTri(slitApply(kabeTri(kakeTri(demeTri(eyeQ(adj.q, model, order, hu ? state.eyes?.[hk] : null), model, lean ?? leanOf()), kc), kabeOf(racers, order)), atkOn ? null : slitTab, order, racers, model, slitH, slitW, lean ?? leanOf()), sdAm, sdP, sdK), slitTab, slitH), atkTab, atkH), kimTab, hu ? state.kims?.[hk] : null), kimTab, order, hu ? state.nobis?.[hk] : null), atkTTab, atkT)
+  const tri = atkTurnTri(nobiTri(kimScenario(atkTriAdj(slitPairTri(sdTri(slitApply(kabeTri(kakeTri(demeTri(eyeQ(adj.q, model, order, hu ? state.eyes?.[hk] : null), model, (lean ?? leanOf()) === "kim" ? "acc" : lean ?? leanOf()), kc), kabeOf(racers, order)), atkOn ? null : slitTab, order, racers, model, slitH, slitW, lean ?? leanOf()), sdAm, sdP, sdK), slitTab, slitH), atkTab, atkH), kimTab, hu ? state.kims?.[hk] : null), kimTab, order, hu ? state.nobis?.[hk] : null), atkTTab, atkT)
   let triK = tri;
-  if (lean !== 0 && lean !== "0" && kimBuildOn(atkOn, atkT, slitH?.on)) {
+  if (lean !== 0 && lean !== "0" && ((lean ?? leanOf()) === "kim" || kimBuildOn(atkOn, atkT, slitH?.on))) {
     const [kt, km] = await Promise.all([cached("data/model/kim_tri.json").catch(() => null), cached("data/model/kimarite.json").catch(() => null)]);
     const pr = kt && km ? kabeKim(kimPredict(km, model, adj.Z, order, racers, ents[order[3]]?.class), kabeOf(racers, order)) : null;
     if (pr) triK = kimBuildTri(tri, demeTri(eyeQ(adj.q, model, order, hu ? state.eyes?.[hk] : null), model, "0"), kimAlign(atkTurnKim(atkKimAdj(pr, atkTab, atkH), atkT), tri), kt);
@@ -3454,7 +3455,8 @@ async function drawDemeTab(v, race, keepPos) {
   const slitWarn = slitWarnOf(await cached("data/model/slit_warn.json").catch(() => null), order, racers, ents, bi);
   const atkTurnUse = human ? atkM : null;
   const sdP = sdPredict(atkTab, model, adj.Z, order, racers, state.venue, ents, bi), sdK = sdKey(atkOn ? null : slitTab, slitUse, slitWarn, lean, atkOn);
-  let triAll = atkTurnTri(nobiTri(kimScenario(atkTriAdj(slitPairTri(sdTri(slitApply(kabeTri(kakeTri(demeTri(q, model, lean), kakeC), kabeOf(racers, order)), atkOn ? null : slitTab, order, racers, model, slitUse, slitWarn, lean), atkTab, sdP, sdK), slitTab, slitUse), atkTab, atkUse), kimTab, kimUse), kimTab, order, nobiUse), kimTab, atkTurnUse);
+  const chainOf = (lv) => atkTurnTri(nobiTri(kimScenario(atkTriAdj(slitPairTri(sdTri(slitApply(kabeTri(kakeTri(demeTri(q, model, lv), kakeC), kabeOf(racers, order)), atkOn ? null : slitTab, order, racers, model, slitUse, slitWarn, lv), atkTab, sdP, sdK), slitTab, slitUse), atkTab, atkUse), kimTab, kimUse), kimTab, order, nobiUse), kimTab, atkTurnUse);
+  let triAll = chainOf(lean === "kim" ? "acc" : lean);   // 決まり手から組むときの1着は正確性重視の出目から
   if (kimUse && kimTab) adj.used.push("決まり手補正");
   if (sdP && sdK != null && atkTab?.sd?.b?.[sdK]) adj.used.push("スロー・ダッシュ");
   if (nobiOn && human) adj.used.push("伸び");
@@ -3489,9 +3491,22 @@ async function drawDemeTab(v, race, keepPos) {
     return kimAlign(out, triAll);   // コースごとの合計を出目確率の1着率(補正込み)にそろえる
   })();
   // 自分で攻め手を選んだときは、決まり手から組む出目(①)に切り替える
-  const kimBuild = kimBuildOn(atkOn, atkTurnUse, slitUse?.on) ? await cached("data/model/kim_tri.json").catch(() => null) : null;
+  // 寄せ方で「決まり手から組む」を選んだとき、または自分で攻め手を選んだときは、決まり手から組む出目(①)に切り替える
+  const kimTriTab = await cached("data/model/kim_tri.json").catch(() => null);
   if (state.dtab !== "deme") return;
-  if (kimBuild && kimPredH) { triAll = kimBuildTri(triAll, demeTri(q, model, "0"), kimPredH, kimBuild); adj.used.push("決まり手から組む"); }
+  const kimBuild = kimTriTab && kimPredH && (lean === "kim" || kimBuildOn(atkOn, atkTurnUse, slitUse?.on)) ? kimTriTab : null;
+  const kimBase = kimPredH && kimTriTab ? demeTri(q, model, "0") : null;
+  // 比べる出目: ①を使っているときは今までの出目(寄せ方が「決まり手から組む」なら正確性重視)、使っていないときは①
+  let triAlt = null, altLabel = "";
+  if (kimBuild) {
+    triAlt = triAll;
+    altLabel = `今まで（${LEANS.find((x) => x[0] === (lean === "kim" ? "acc" : lean))?.[1] || ""}）`;
+    triAll = kimBuildTri(triAll, kimBase, kimPredH, kimBuild);
+    adj.used.push("決まり手から組む");
+  } else if (kimBase) {
+    triAlt = kimBuildTri(triAll, kimBase, kimPredH, kimTriTab);
+    altLabel = "決まり手から組む";
+  }
   // 攻め手予想のカード: 自動(表示だけ) と 自分で選ぶ攻め手(理由つきで保存できる)
   const atkAuto = attackPredict(atkTab, model, adj.Z, order, racers, state.venue, ents, bi);
   // 1マークの攻め手: 各艇の「差し・まくり・まくり差しで勝つ確率」(予想決まり手、出目の1着率にそろえたもの)、腕、条件(場ごとの偏差値)
@@ -3747,9 +3762,23 @@ async function drawDemeTab(v, race, keepPos) {
       </tbody></table></div>
       <div class="note">「このレース(逃げた中で)」は、${bb(b1)}が1着になったときに各艇が2着に来る割合（出目確率から）。「${bb(b1)}-○-全」は、その2連単の頭からの確率です。右の列は、同じ場で1コースの選手の差され率が同じ段だったレース（3年分、逃げた${past ? past.n.toLocaleString() : "-"}レース）で、実際に2着に来た割合。差されにくい1コースは3コースが2着に残りやすい、などの傾向の目安に。</div></div>`;
   };
+  // 比べる出目(頭固定・切りも同じようにかける)。モードの中の確率ではなく全体の確率で並べる
+  const altMap = (() => {
+    if (!triAlt) return null;
+    const ok = (c) => !c.some((x) => cut.has(boatOf(x))) && (!head || boatOf(c[0]) === head);
+    const kp = triAlt.reduce((a, t) => a + (ok(t.c) ? t.p : 0), 0) || 1;
+    return new Map(triAlt.filter((t) => ok(t.c)).map((t) => [t.c.map(boatOf).join("-"), t.p / kp]));
+  })();
+  const altCell = (t) => {
+    if (!altMap) return "";
+    const a = altMap.get(t.b.join("-"));
+    if (a == null) return "<td>-</td>";
+    const r = a / t.p, cls = r >= 1.25 ? ' style="color:#c92a2a"' : r <= 0.8 ? ' style="color:#1971c2"' : "";
+    return `<td${cls}>${(a * 100).toFixed(2)}%</td>`;
+  };
   const triRows = triSel.slice(0, triN).map((t, i) => `
     <tr class="${isHit(t.b) ? "hit" : ""}"><td>${i + 1}</td><td class="combo">${t.b.map(bb).join("-")}</td>
-      <td>${(t.p * 100).toFixed(2)}%</td>${mode === "all" ? "" : `<td>${selP ? (t.p / selP * 100).toFixed(1) : "-"}%</td>`}<td>${(1 / t.p).toFixed(1)}倍</td></tr>`).join("");
+      <td>${(t.p * 100).toFixed(2)}%</td>${altCell(t)}${mode === "all" ? "" : `<td>${selP ? (t.p / selP * 100).toFixed(1) : "-"}%</td>`}<td>${(1 / t.p).toFixed(1)}倍</td></tr>`).join("");
   const selRank = res ? triSel.findIndex((t) => isHit(t.b)) : -1;
   const more = (key, n, total, step) => n < total
     ? `<div class="slots" style="margin-top:8px"><button class="pill2" data-more="${key}" data-n="${Math.min(n + step, total)}">もっと見る（あと${Math.min(step, total - n)}点）</button><button class="pill2" data-more="${key}" data-n="${total}">全部（${total}点）</button></div>`
@@ -3817,7 +3846,7 @@ async function drawDemeTab(v, race, keepPos) {
     <div class="card">
       <h2>予想の寄せ方</h2>
       <div class="pills">${LEANS.map(([k, l]) => `<button class="pill2 ${lean === k ? "on" : ""}" data-lean="${k}">${l}</button>`).join("")}</div>
-      <div class="note">出目確率は1着・2着・3着をほぼ別々に決めるので、「1号艇が逃げたら2着は2・3号艇が多い」「4がまくると5が続く」といった着どうしの結びつきが弱めです。<b>本命寄り</b>はその結びつきを過去の実際の割合で補正し、本命〜中穴(2000円くらいまで)がよく当たるようになります。<b>穴寄り</b>は補正なし(今までの出目確率)で、5000円以上の決着の確率の付け方はこちらが少し良いです。<b>中間</b>は半分だけ補正。<b>正確性重視</b>は着順が一番当たるように補正を強めにかけた形（本命寄りより少しだけ当たる）。ここで選んだものが、着順確率・3連単ランキング・オッズの期待値などに使われます（荒れアラートはいつも補正なしで判定）。</div>
+      <div class="note">出目確率は1着・2着・3着をほぼ別々に決めるので、「1号艇が逃げたら2着は2・3号艇が多い」「4がまくると5が続く」といった着どうしの結びつきが弱めです。<b>本命寄り</b>はその結びつきを過去の実際の割合で補正し、本命〜中穴(2000円くらいまで)がよく当たるようになります。<b>穴寄り</b>は補正なし(今までの出目確率)で、5000円以上の決着の確率の付け方はこちらが少し良いです。<b>中間</b>は半分だけ補正。<b>正確性重視</b>は着順が一番当たるように補正を強めにかけた形（本命寄りより少しだけ当たる）。<b>決まり手から組む</b>は、1着の艇×予想決まり手（逃げ・まくり・差しなど）ごとに、その展開の過去の2・3着の並びで組み直した形。逃げ以外で決まったレースで一番当たり、逃げで決まったレースでは正確性重視の方が当たる（攻め手を自分で選んだときも自動でこの形になる）。ここで選んだものが、着順確率・3連単ランキング・オッズの期待値などに使われます（荒れアラートはいつも補正なしで判定）。</div>
     </div>
     <div class="card">
       <h2>各艇の着順確率</h2>
@@ -3847,9 +3876,10 @@ async function drawDemeTab(v, race, keepPos) {
       <div class="pills">${[["all", "総合"], ["nige", "逃げ"], ["other", "逃げ以外"]].map(([k, l]) => `<button class="pill2 ${mode === k ? "on" : ""}" data-trimode="${k}">${l}</button>`).join("")}</div>
       <div class="meta"><span>逃げ（${bb(b1)}が1着）の確率 ${(nigeP * 100).toFixed(1)}%</span>${vs.venues[state.venue]?.all?.course?.[1] ? `<span>場の平均 ${(vs.venues[state.venue].all.course[1].p1 / vs.venues[state.venue].all.course[1].n * 100).toFixed(1)}%</span>` : ""}</div>
       ${res ? `<div class="meta"><span>${selRank >= 0 ? `結果 ${res.map(bb).join("-")} は${mode === "all" ? "" : mode === "nige" ? "逃げの中で" : "逃げ以外の中で"} ${selRank + 1}番目（${(triSel[selRank].p * 100).toFixed(2)}%）` : hitRank >= 0 ? `結果 ${res.map(bb).join("-")} は${mode === "nige" ? "逃げ以外" : "逃げ"}の買い目（総合 ${hitRank + 1}番目）` : `結果 ${res.map(bb).join("-")} には切った艇が入っています`}</span></div>` : ""}
-      <div class="tbl"><table class="cmp"><thead><tr><th>順</th><th>買い目</th><th>確率</th>${mode === "all" ? "" : `<th>${mode === "nige" ? "逃げ" : "逃げ以外"}の中で</th>`}<th>目安オッズ</th></tr></thead>
+      <div class="tbl"><table class="cmp"><thead><tr><th>順</th><th>買い目</th><th>確率</th>${altMap ? `<th>比べる：${altLabel}</th>` : ""}${mode === "all" ? "" : `<th>${mode === "nige" ? "逃げ" : "逃げ以外"}の中で</th>`}<th>目安オッズ</th></tr></thead>
         <tbody>${triRows}</tbody></table></div>
       ${more("tri", triN, triSel.length, 20)}
+      ${altMap ? `<div class="note">「比べる」は${altLabel}の出目での確率。今の確率より1.25倍以上高い目は赤、0.8倍以下は青。逃げ以外で決まりそうなら決まり手から組む方、逃げで決まりそうなら正確性重視の方が当たりやすい形です。</div>` : ""}
       <div class="note">目安オッズは 1÷確率。実際のオッズがこれより高ければ、確率の上では割に合う買い目です。表示した${triN}点の合計 ${(triSel.slice(0, triN).reduce((a, t) => a + t.p, 0) * 100).toFixed(1)}%。${mode === "all" ? "" : `「${mode === "nige" ? "逃げ" : "逃げ以外"}の中で」は、${mode === "nige" ? "逃げた" : "逃げなかった"}としたときの割合です。`}</div>
     </div>
     <div class="card"><h2>2連単</h2>
