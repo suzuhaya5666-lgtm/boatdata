@@ -46,6 +46,8 @@
   .datenav .label input { position: absolute; inset: 0; opacity: 0; width: 100%; }
   .datenav .label .cal { font-size: 15px; margin-left: 4px; }
   .back { border: 0; background: none; color: var(--accent); padding: 4px 0; font-weight: 600; }
+  .memo input.mchk { width: 20px; height: 20px; margin: 0; }
+  .memo tr.msel td { background: #fff4e6; }
   .dlrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .dl { font-size: 13px; color: var(--sub); white-space: nowrap; }
   .dl b { color: var(--ink); font-size: 15px; }
@@ -1694,11 +1696,17 @@ function openMemo(v, race, od) {
   const warnAB = new Set(warns.map((w) => w.ab));
   const warnBox = warns.length ? `<div class="card warn2t">${warns.map((w) =>
     `<div>⚠️ ${w.ab.split("-").map(Number).map(bb).join("-")} の3連単${w.n}点（合成 ${w.syn.toFixed(1)}倍）より、2連単 ${w.ab.split("-").map(Number).map(bb).join("-")}（${w.o2.toFixed(1)}倍）を買った方が払戻が多くなります</div>`).join("")}</div>` : "";
+  // まとめて削除するための選択(このメモを開いている間だけ)
+  const memoK = memoKey();
+  if (state.memoSelKey !== memoK) { state.memoSelKey = memoK; state.memoSel = new Set(); }
+  const sel = state.memoSel;
+  [...sel].forEach((x) => { if (!list.some((m) => `${m.t}|${m.k}` === x)) sel.delete(x); });
+  const boughtTotal = list.reduce((a, m) => a + (m.bought ? m.amt || 0 : 0), 0);
   const rows = sorted.map((m) => {
     const o = odd(m), pay = o ? Math.floor(o * m.amt) : null, pl = pay != null ? pay - total : null;
     const p = pr(m), fair = p ? 1 / p : null;
     const wn = m.t === "3t" && warnAB.has(m.k.split("-").slice(0, 2).join("-")) ? "⚠️" : "";
-    return `<tr><td>${m.k.split(/[-=]/).map(Number).map(bb).join(ORDERED[m.t] ? "-" : "=")}${wn}<br><small class="cnt">${ONAME[m.t]}</small></td>
+    return `<tr class="${sel.has(`${m.t}|${m.k}`) ? "msel" : ""}"><td><input type="checkbox" class="mchk" data-sel="${m.t}|${m.k}" ${sel.has(`${m.t}|${m.k}`) ? "checked" : ""}></td><td>${m.k.split(/[-=]/).map(Number).map(bb).join(ORDERED[m.t] ? "-" : "=")}${wn}<br><small class="cnt">${ONAME[m.t]}</small></td>
       <td>${ofmt(od?.[m.t]?.[m.k])}</td>
       <td class="${o && fair && o > fair ? "val" : ""}">${fair ? fair.toFixed(1) : "-"}<br><small class="cnt">${p ? (p * 100).toFixed(1) + "%" : ""}</small></td>
       <td><b class="${evCls(evOf(m))}">${evOf(m) != null ? evOf(m).toFixed(2) : "-"}</b></td>
@@ -1707,11 +1715,15 @@ function openMemo(v, race, od) {
       <td><button class="buy ${m.bought ? "on" : ""}" data-buy="${m.t}|${m.k}">${m.bought ? "購入済" : "購入"}</button></td>
       <td><button class="chk2" data-del="${m.t}|${m.k}">削</button></td></tr>`;
   }).join("");
+  // 書き直しても、表の横スクロールと縦の位置を保つ(削除などで右に戻されないように)
+  const keepX = $("modal").hidden ? 0 : document.querySelector("#sheet .tbl")?.scrollLeft || 0;
+  const keepY = $("modal").hidden ? 0 : $("sheet").scrollTop, keepY2 = $("modal").hidden ? 0 : $("modal").scrollTop;
   $("modal").hidden = false;
   $("sheet").innerHTML = `
     <button class="close" id="mclose">閉じる</button>
     <h2>買い目メモ <small style="color:var(--sub)">${esc(v.name)} ${race.no}R</small></h2>
     <div class="card" style="margin-top:10px">
+      <div class="orow"><span>購入金額の合計 <small class="cnt">（${list.length}点${boughtTotal ? `・購入済み ${boughtTotal.toLocaleString()}円` : ""}）</small></span><b style="font-size:20px">${total.toLocaleString()}円</b></div>
       <div class="orow"><span>合成オッズ</span><b style="font-size:20px">${synth ? synth.toFixed(1) + "倍" : "-"}</b></div>
       <div class="orow"><span>期待値 <small class="cnt">（今の購入金額で）</small></span><b style="font-size:20px" class="${evCls(evAll)}">${evAll != null ? evAll.toFixed(2) : "-"}</b></div>
       <div class="orow"><span>目安オッズの合成 <small class="cnt">（的中確率 ${(psum * 100).toFixed(1)}%）</small></span>
@@ -1726,10 +1738,15 @@ function openMemo(v, race, od) {
     ${warnBox}
     <div class="orow"><div class="seg"><button class="pill2 ${state.memoSort === "boat" ? "on" : ""}" data-ms="boat">枠番順</button><button class="pill2 ${state.memoSort === "odds" ? "on" : ""}" data-ms="odds">オッズ順</button></div>
       <span class="cnt">${od?.time ? "オッズ " + esc(od.time) : "締切時オッズ"}</span></div>
-    <div class="tbl"><table class="otbl memo"><thead><tr><th>組番</th><th>オッズ</th><th>目安オッズ<br><small>出目確率</small></th><th>期待値</th><th>購入金額</th><th>想定払戻<br>収支</th><th>購入<br><small>した印</small></th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="8" class="cnt">オッズをタップすると、ここに入ります</td></tr>'}</tbody></table></div>
+    <div class="tbl"><table class="otbl memo"><thead><tr><th><input type="checkbox" class="mchk" id="mselall" ${list.length && sel.size === list.length ? "checked" : ""}></th><th>組番</th><th>オッズ</th><th>目安オッズ<br><small>出目確率</small></th><th>期待値</th><th>購入金額</th><th>想定払戻<br>収支</th><th>購入<br><small>した印</small></th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="9" class="cnt">オッズをタップすると、ここに入ります</td></tr>'}</tbody></table></div>
+    ${list.length ? `<div style="text-align:center;margin-top:10px"><button class="pill2 ${sel.size ? "on" : ""}" id="mdelsel" ${sel.size ? "" : "disabled"}>選んだ買い目を削除${sel.size ? `（${sel.size}点）` : ""}</button></div>` : ""}
     ${list.length ? `<div style="text-align:center;margin-top:12px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap"><button class="pill2" id="mbuyall">${list.every((m) => m.bought) ? "購入の印をすべて外す" : "すべて購入済みにする"}</button><button class="pill2" id="mclear">すべての買い目を削除</button></div>
     <div class="note">「購入」の印をつけた買い目は、収支タブで（ ）の中に実際に買った分として出ます。</div>` : ""}`;
   const re = () => openMemo(v, race, od);
+  { const t = document.querySelector("#sheet .tbl"); if (t) t.scrollLeft = keepX; $("sheet").scrollTop = keepY; $("modal").scrollTop = keepY2; }
+  document.querySelectorAll("[data-sel]").forEach((c) => c.onchange = () => { c.checked ? sel.add(c.dataset.sel) : sel.delete(c.dataset.sel); re(); });
+  const sa = $("mselall"); if (sa) sa.onchange = () => { if (sa.checked) list.forEach((m) => sel.add(`${m.t}|${m.k}`)); else sel.clear(); re(); };
+  const ds = $("mdelsel"); if (ds) ds.onclick = () => { if (!sel.size) return; memoSave(memoLoad().filter((m) => !sel.has(`${m.t}|${m.k}`))); sel.clear(); re(); };
   // オッズの自動更新(30秒ごと。3回に1回は最新を直接読む)。入力中・閉じた後・別のレースでは止める
   clearTimeout(state.memoTimer);
   const myKey = memoKey();
