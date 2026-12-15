@@ -1712,8 +1712,7 @@ function openMemo(v, race, od) {
       <td><b class="${evCls(evOf(m))}">${evOf(m) != null ? evOf(m).toFixed(2) : "-"}</b></td>
       <td><input class="amt" type="number" min="0" step="1" value="${(m.amt || 0) / 100}" data-t="${m.t}" data-k="${m.k}"><small>00円</small></td>
       <td class="payc">${pay != null ? pay.toLocaleString() + "円" : "-"}<br><small class="${pl >= 0 ? "plus" : "minus"}">${pl != null ? (pl >= 0 ? "+" : "") + pl.toLocaleString() + "円" : ""}</small></td>
-      <td><button class="buy ${m.bought ? "on" : ""}" data-buy="${m.t}|${m.k}">${m.bought ? "購入済" : "購入"}</button></td>
-      <td><button class="chk2" data-del="${m.t}|${m.k}">削</button></td></tr>`;
+      <td><button class="buy ${m.bought ? "on" : ""}" data-buy="${m.t}|${m.k}">${m.bought ? "購入済" : "購入"}</button></td></tr>`;
   }).join("");
   // 書き直しても、表の横スクロールと縦の位置を保つ(削除などで右に戻されないように)
   const keepX = $("modal").hidden ? 0 : document.querySelector("#sheet .tbl")?.scrollLeft || 0;
@@ -1738,7 +1737,7 @@ function openMemo(v, race, od) {
     ${warnBox}
     <div class="orow"><div class="seg"><button class="pill2 ${state.memoSort === "boat" ? "on" : ""}" data-ms="boat">枠番順</button><button class="pill2 ${state.memoSort === "odds" ? "on" : ""}" data-ms="odds">オッズ順</button></div>
       <span class="cnt">${od?.time ? "オッズ " + esc(od.time) : "締切時オッズ"}</span></div>
-    <div class="tbl"><table class="otbl memo"><thead><tr><th><input type="checkbox" class="mchk" id="mselall" ${list.length && sel.size === list.length ? "checked" : ""}></th><th>組番</th><th>オッズ</th><th>目安オッズ<br><small>出目確率</small></th><th>期待値</th><th>購入金額</th><th>想定払戻<br>収支</th><th>購入<br><small>した印</small></th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="9" class="cnt">オッズをタップすると、ここに入ります</td></tr>'}</tbody></table></div>
+    <div class="tbl"><table class="otbl memo"><thead><tr><th><input type="checkbox" class="mchk" id="mselall" ${list.length && sel.size === list.length ? "checked" : ""}></th><th>組番</th><th>オッズ</th><th>目安オッズ<br><small>出目確率</small></th><th>期待値</th><th>購入金額</th><th>想定払戻<br>収支</th><th>購入<br><small>した印</small></th></tr></thead><tbody>${rows || '<tr><td colspan="8" class="cnt">オッズをタップすると、ここに入ります</td></tr>'}</tbody></table></div>
     ${list.length ? `<div style="text-align:center;margin-top:10px"><button class="pill2 ${sel.size ? "on" : ""}" id="mdelsel" ${sel.size ? "" : "disabled"}>選んだ買い目を削除${sel.size ? `（${sel.size}点）` : ""}</button></div>` : ""}
     ${list.length ? `<div style="text-align:center;margin-top:12px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap"><button class="pill2" id="mbuyall">${list.every((m) => m.bought) ? "購入の印をすべて外す" : "すべて購入済みにする"}</button><button class="pill2" id="mclear">すべての買い目を削除</button></div>
     <div class="note">「購入」の印をつけた買い目は、収支タブで（ ）の中に実際に買った分として出ます。</div>` : ""}`;
@@ -1771,9 +1770,6 @@ function openMemo(v, race, od) {
     const l = memoLoad(); const m = l.find((x) => x.t === inp.dataset.t && x.k === inp.dataset.k);
     if (m) m.amt = Math.max(0, Math.round(Number(inp.value) || 0)) * 100;
     memoSave(l); re();
-  });
-  document.querySelectorAll("[data-del]").forEach((b) => b.onclick = () => {
-    const [t, k] = b.dataset.del.split("|"); memoToggle(t, k, false); re();
   });
   const cl = $("mclear"); if (cl) cl.onclick = () => { memoSave([]); re(); };
   document.querySelectorAll("[data-buy]").forEach((b) => b.onclick = () => {
