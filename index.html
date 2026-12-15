@@ -46,6 +46,10 @@
   .datenav .label input { position: absolute; inset: 0; opacity: 0; width: 100%; }
   .datenav .label .cal { font-size: 15px; margin-left: 4px; }
   .back { border: 0; background: none; color: var(--accent); padding: 4px 0; font-weight: 600; }
+  .dlrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .dl { font-size: 13px; color: var(--sub); white-space: nowrap; }
+  .dl b { color: var(--ink); font-size: 15px; }
+  .dl.soon b, .dl.soon .left { color: #e8590c; } .dl.now b, .dl.now .left { color: #c92a2a; }
   .bar h1 { font-size: 20px; margin: 4px 0 0; }
   .bar .sub { color: var(--sub); font-size: 13px; margin-top: 2px; }
   .chips { display: flex; gap: 6px; overflow-x: auto; margin-top: 8px; }
@@ -855,13 +859,31 @@ setInterval(() => {
 }, 180000);
 
 // ---------------------------------------------------------------- レース詳細
+// 上の帯に、選んでいるレースの締切時刻と残り時間を出す(どのタブでも見える。30秒ごとに書き直す)
+function drawDeadline() {
+  const el = $("dlLine");
+  if (!el) return;
+  const race = state.day?.venues?.[state.venue]?.races?.[String(state.race)];
+  if (!race?.deadline) { el.innerHTML = ""; return; }
+  let left = "", cls = "";
+  if (state.date === nowJST().date) {
+    const [h, m] = race.deadline.split(":").map(Number), [nh, nm] = nowJST().time.split(":").map(Number);
+    const mins = (h * 60 + m) - (nh * 60 + nm);
+    left = mins > 0 ? `あと${mins}分` : "締切済み";
+    cls = mins > 0 && mins <= 5 ? "now" : mins > 0 && mins <= 15 ? "soon" : "";
+  }
+  el.className = `dl ${cls}`;
+  el.innerHTML = `${state.race}R 締切 <b>${esc(race.deadline)}</b>${left ? `<span class="left">（${left}）</span>` : ""}`;
+}
+setInterval(drawDeadline, 30000);
+
 function drawDetail() {
   const v = state.day.venues[state.venue];
   const nos = Object.keys(v.races).map(Number).sort((a, b) => a - b);
   const tabs = [["card", "出走表"], ["racer", "選手成績"], ["exh", "展示"], ["motor", "モーター"], ["odds", "オッズ"], ["deme", "出目確率"], ["bet", "検証買目"], ["result", "結果"], ["pts", "得点率"]];
   state.dtab = state.dtab || "card";
   $("barIn").innerHTML = `
-    <button class="back" id="back">‹ ${esc(v.name)}の一覧</button>
+    <div class="dlrow"><button class="back" id="back">‹ ${esc(v.name)}の一覧</button><span class="dl" id="dlLine"></span></div>
     <div class="chips">${nos.map((n) => `<button data-r="${n}" class="${n === state.race ? "on" : ""}">${n}R</button>`).join("")}</div>
     <div class="dtabs">${tabs.map(([k, l]) => `<button data-t="${k}" class="${k === state.dtab ? "on" : ""}">${l}</button>`).join("")}</div>`;
   $("back").onclick = () => go("list");
@@ -871,6 +893,7 @@ function drawDetail() {
     b.addEventListener("click", () => { state.dtab = b.dataset.t; drawDetail(); window.scrollTo(0, 0); }));
 
   const race = v.races[String(state.race)];
+  drawDeadline();
   if (state.dtab === "racer") return drawRacerTab(v, race);
   if (state.dtab === "exh") return drawExhTab(v, race);
   if (state.dtab === "motor") return drawMotorTab(v, race);
