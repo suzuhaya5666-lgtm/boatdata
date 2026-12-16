@@ -363,6 +363,9 @@
   table.rbi td { padding: 3px 4px; border: 0 !important; background: transparent !important; }
   table.rbi tr.hit td { color: #1a7f37; font-weight: 700; }
   #modal[hidden] { display: none; }
+  .iwarn { border: none; background: none; padding: 0 0 0 4px; font-size: 1em; cursor: pointer; vertical-align: baseline; }
+  .iwitem { border-left: 3px solid #e0a000; padding: 4px 0 4px 10px; margin: 0 0 10px; line-height: 1.5; }
+  .iwitem b { display: block; }
   #modal .sheet { background: var(--bg); width: 100%; max-width: 900px; max-height: 88vh; overflow-y: auto;
     border-radius: 16px 16px 0 0; padding: 12px 12px calc(16px + env(safe-area-inset-bottom)); }
   #modal .close { float: right; }
@@ -1010,12 +1013,15 @@ async function drawCardTab(v, race) {
     const label = [SLOTNAME[slot], fc ? "F持ち" : prevF ? "前期F" : "", exadd ? "展示遅" : ""].filter(Boolean).join("・");
     return `<div class="v sub fst">${label}想定 ${fst(base + fadd + prevF + delay + exadd)}</div>`;
   };
+  // インの注意点(data/model/inwarn.json・scripts/inwarn.py)。1コース(進入前は展示進入、なければ1号艇)の選手に⚠️
+  const iw = (await cached("data/model/inwarn.json").catch(() => null))?.racers || {};
+  const inCourse = (e) => e.course || (bi?.start || []).find((x) => x.boat === e.boat)?.course || e.boat;
   const rows = E.map((e, i) => {
     const s = sh[i];
     const f = s?.f || 0, l = s?.l || 0;
     return `<tr>
       <td class="lk k${e.boat}">${e.boat}</td>
-      <td class="name"><span class="nm" data-reg="${e.regno || ""}" data-course="${e.course || e.boat}">${esc(e.name || "")}</span>
+      <td class="name"><span class="nm" data-reg="${e.regno || ""}" data-course="${e.course || e.boat}">${esc(e.name || "")}</span>${inCourse(e) === 1 && iw[e.regno] ? `<button class="iwarn" data-reg="${e.regno}" title="インの注意点">⚠️</button>` : ""}
         ${e.class ? `<br><span class="cls ${e.class}">${e.class}</span>` : ""}
         <br><small>${e.regno || ""} ${esc(e.branch || "")} ${e.age ? e.age + "歳" : ""}${e.weight ? ` ${e.weight}kg` : ""}</small></td>
       <td>${two(fst(stAvg[i]), col.stAvg[i], `${e.course || e.boat}コ ${fst(stCourse[i])}<small class="cnt">(${stCourseN[i]})</small>`, col.stCourse[i])}${stLine(i, e)}</td>
@@ -1060,6 +1066,18 @@ async function drawCardTab(v, race) {
     <div id="ptsBox"></div>
 `;
   fillPtsQuick(v, race);
+  document.querySelectorAll("#view-race .iwarn").forEach((btn) => btn.onclick = (ev) => {
+    ev.stopPropagation();
+    const e = E.find((x) => x.regno === btn.dataset.reg), w = iw[btn.dataset.reg];
+    if (!w) return;
+    $("modal").hidden = false;
+    $("sheet").innerHTML = `<button class="close" id="wclose">閉じる</button>
+      <h2>${esc(e?.name || "")} <small style="color:var(--sub)">インの注意点</small></h2>
+      <div class="note" style="margin:4px 0 10px">直近3年のイン戦 ${w.n}走・1着 ${w.win}%</div>
+      ${w.items.map(([t, d]) => `<div class="iwitem"><b>${esc(t)}</b><div>${esc(d)}</div></div>`).join("")}
+      <div class="note">全場（江戸川・戸田を除く）の直近3年。スタートの後れ = インのSTが外の最速より0.05秒以上遅い。「同じくらいの選手」はイン1着率が近い選手（55%未満・55〜70%・70%以上）。1人あたりの件数が少ないので目安です。この数字を出目確率に足しても当たりやすくはならなかったので、予想には入れていません。</div>`;
+    $("wclose").onclick = closeModal;
+  });
   const dn = $("dayNav");
   if (dn) dn.onclick = () => toggleDayNav(v);
 }

@@ -30,6 +30,7 @@ jobs:
           python -u scripts/attack.py
           python -u scripts/hensa.py
           python -u scripts/gcourse.py
+          python -u scripts/inwarn.py
           python -u scripts/backtest.py
       - name: 保存
         env:
