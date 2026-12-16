@@ -363,6 +363,7 @@
   table.rbi td { padding: 3px 4px; border: 0 !important; background: transparent !important; }
   table.rbi tr.hit td { color: #1a7f37; font-weight: 700; }
   #modal[hidden] { display: none; }
+  .ptq.pttr { outline: 1px solid var(--sub); }
   .iwarn { border: none; background: none; padding: 0 0 0 4px; font-size: 1em; cursor: pointer; vertical-align: baseline; }
   .iwitem { border-left: 3px solid #e0a000; padding: 4px 0 4px 10px; margin: 0 0 10px; line-height: 1.5; }
   .iwitem b { display: block; }
@@ -2023,8 +2024,12 @@ function chipRow(id, opts, cur) {
 // 配点は既定の表(場・節で違うことがある)。事故: F・L1・失格(S1・S2)は賞典除外、K1は0点で1走、K0・L0(責任外)は数えない
 // 減点(不良航法など)は成績ファイルにないので入っていない。最後の予選の日に番組にいない選手は途中帰郷とみなして順位から外す
 // 過去の準優勝戦(3個・18人)の顔ぶれと照らすと、この決め方が一番よく合った(2023/11〜2026/11の1,040節で約94.8%)
-const PTS_TBL = { std: [10, 8, 6, 4, 2, 1], toku: [12, 10, 8, 6, 4, 3], dream: [12, 10, 9, 7, 6, 5] };
-const PTS_NAME = { std: "予選・特賞", toku: "特選・選抜・A戦", dream: "ドリーム" };
+const PTS_TBL = { std: [10, 8, 6, 4, 2, 1], toku: [12, 10, 8, 6, 4, 3], dream: [12, 10, 9, 7, 6, 5], t1: [14, 12, 11, 9, 8, 7], t2: [10, 9, 7, 6, 5, 4] };
+const PTS_NAME = { std: "予選・特賞", toku: "特選・選抜・A戦", dream: "ドリーム", t1: "GPトライアル1st", t2: "GPトライアル2nd" };
+// グランプリのトライアル(2026年〜): 選手責任外の欠場・失格にも点(1st 6点・2nd 3点)。1stで敗退した選手はその得点をシリーズでも有効
+const PTS_OUT = { t1: 6, t2: 3 };
+const isTrial = (n) => /トライアル/.test(n || "");
+const trialKind = (n) => /トライアル\s*[2２]|2nd/i.test(n || "") ? "t2" : "t1";
 const PT = { seats: Number(store.get("ptSeats")) || 18 };
 // レース名は途中で切れることがある(「1stドリー」「〇〇DR」「〇〇D」)。
 // 特賞はふつうの予選と同じ点(浜名湖だけ特選と同じ)。蒲郡は特選もふつうの点、大村の選抜はドリームと同じ点
@@ -2095,26 +2100,58 @@ async function seriesPoints(date, code) {
       const nd = addDay(date, 1), f = await dayFile(nd), v = f?.venues?.[code];
       if (v && v.title === v0.title && (v.day || 0) === n0 + 1) days.push({ date: nd, v, future: true });
     }
+    const mk = (R, e) => (R[e.regno] ||= { regno: e.regno, name: e.name, cls: e.class, branch: e.branch, pts: 0, n: 0, w: [0, 0, 0, 0, 0, 0, 0], res: [], rest: [], excl: false });
+    // 1レース分を足す。トライアルは選手責任外の欠場・失格に点、選手責任の失格(S1)は0点で1走(除外にしない)
+    const addRace = (R, x, r, kind, o) => r.entries.forEach((e) => {
+      if (!e.regno) return;
+      const a = mk(R, e), trial = kind === "t1" || kind === "t2";
+      if (!o) { a.rest.push({ date: x.date, no: r.no, boat: e.boat, kind, name: r.name }); return; }
+      const s = o[e.regno] || { place: null, status: "?" };
+      const st = s.status || "";
+      let p = 0, count = true, mark = s.place ? String(s.place) : statusText(st) || "?";
+      if (s.place) { p = PTS_TBL[kind][s.place - 1] || 0; a.w[s.place]++; }
+      else if (trial && /^(K0|L0|S0)$/.test(st)) { p = PTS_OUT[kind]; }
+      else if (trial && st === "S1") { mark = "失"; }
+      else if (/^(F|L1|S1|S2)$/.test(st)) { a.excl = true; a.exclWhy = st === "F" ? "F" : st === "L1" ? "出遅" : "失格"; mark = st === "F" ? "F" : st === "L1" ? "L" : "失"; }
+      else if (/^(K0|L0)$/.test(st)) count = false;
+      if (count) { a.pts += p; a.n++; }
+      a.res.push({ date: x.date, no: r.no, kind, mark, p, count });
+    });
+    const gp = days.some((x) => Object.values(x.v.races).some((r) => isTrial(r.name)));
     const R = {};
-    const racer = (e) => (R[e.regno] ||= { regno: e.regno, name: e.name, cls: e.class, branch: e.branch, pts: 0, n: 0, w: [0, 0, 0, 0, 0, 0, 0], res: [], rest: [], excl: false });
     const prelim = days.filter((x) => isPrelimDay(x.v));
-    const outs = await Promise.all(prelim.map((x) => Promise.all(prelimRaces(x.v).map((r) => x.future ? null : raceOutcome(x.date, code, r)))));
-    prelim.forEach((x, i) => prelimRaces(x.v).forEach((r, j) => {
-      const kind = ptsKind(r.name, code), o = outs[i][j];
-      r.entries.forEach((e) => {
-        if (!e.regno) return;
-        const a = racer(e);
-        if (!o) { a.rest.push({ date: x.date, no: r.no, boat: e.boat, kind, name: r.name }); return; }
-        const s = o[e.regno] || { place: null, status: "?" };
-        const st = s.status || "";
-        let p = 0, count = true, mark = s.place ? String(s.place) : statusText(st) || "?";
-        if (s.place) { p = PTS_TBL[kind][s.place - 1] || 0; a.w[s.place]++; }
-        else if (/^(F|L1|S1|S2)$/.test(st)) { a.excl = true; a.exclWhy = st === "F" ? "F" : st === "L1" ? "出遅" : "失格"; mark = st === "F" ? "F" : st === "L1" ? "L" : "失"; }
-        else if (/^(K0|L0)$/.test(st)) count = false;
-        if (count) { a.pts += p; a.n++; }
-        a.res.push({ date: x.date, no: r.no, kind, mark, p, count });
+    const serRaces = (v) => prelimRaces(v).filter((r) => !isTrial(r.name));
+    const outs = await Promise.all(prelim.map((x) => Promise.all(serRaces(x.v).map((r) => x.future ? null : raceOutcome(x.date, code, r)))));
+    prelim.forEach((x, i) => serRaces(x.v).forEach((r, j) => addRace(R, x, r, ptsKind(r.name, code), outs[i][j])));
+    const cmp = (a, b) => (b.excl ? 0 : 1) - (a.excl ? 0 : 1) || (b.n ? 1 : 0) - (a.n ? 1 : 0)
+      || (b.rate ?? 0) - (a.rate ?? 0) || wCmp(a.w, b.w);
+    // グランプリのトライアル: 1st・2ndで別に数える(1stの得点は2ndに持ち越さない)。上位6人が勝ち上がり。同率は上の着の数 → 獲得賞金順位
+    let gpOut = null;
+    if (gp) {
+      const prize = Object.fromEntries(((await cached("data/gp/ranking.json").catch(() => null))?.racers || []).map((r) => [r.regno, r.rank]));
+      gpOut = {};
+      for (const k of ["t1", "t2"]) {
+        const T = {};
+        const tr = days.map((x) => ({ x, rs: Object.values(x.v.races).filter((r) => isTrial(r.name) && trialKind(r.name) === k) }));
+        const to = await Promise.all(tr.map(({ x, rs }) => Promise.all(rs.map((r) => x.future ? null : raceOutcome(x.date, code, r)))));
+        tr.forEach(({ x, rs }, i) => rs.forEach((r, j) => addRace(T, x, r, k, to[i][j])));
+        const list = Object.values(T);
+        if (!list.length) continue;
+        list.forEach((a) => { a.rate = a.n ? a.pts / a.n : null; a.prize = prize[a.regno] || 99; });
+        list.sort((a, b) => cmp(a, b) || a.prize - b.prize);
+        list.forEach((a, i) => { a.rank = a.excl || !a.n ? null : i + 1; });
+        gpOut[k] = { list, finished: !list.some((a) => a.rest.length), day: n0, seats: 6, title: k === "t1" ? "トライアル1st" : "トライアル2nd" };
+      }
+      // トライアル1stで敗退した6人は、1stの得点(1stの配点のまま)を持ってシリーズに入る。
+      // 2ndの番組が出ていれば実際の顔ぶれで決める(同率の決め方が公式と違うことがあるため)。まだなら1stの7位以下
+      const t1 = gpOut.t1, in2 = gpOut.t2 ? new Set(gpOut.t2.list.map((a) => a.regno)) : null;
+      if (t1?.finished) t1.list.filter((a) => in2 ? !in2.has(a.regno) : !a.rank || a.rank > 6).forEach((a) => {
+        const b = mk(R, a);
+        b.pts += a.pts; b.n += a.n; a.w.forEach((c, k) => { b.w[k] += c; });
+        b.res = a.res.concat(b.res);
+        if (a.excl) { b.excl = true; b.exclWhy = a.exclWhy; }
       });
-    }));
+    }
     const list = Object.values(R).filter((a) => a.n || a.rest.length);
     list.forEach((a) => { a.rate = a.n ? a.pts / a.n : null; });
     // 途中帰郷: 最後の予選の日(明日の番組を含む)に1走もない選手。過去の節では、この日にいない選手が準優の日に戻ったことはない
@@ -2123,12 +2160,10 @@ async function seriesPoints(date, code) {
       const here = new Set(Object.values(last.v.races).flatMap((r) => r.entries.map((e) => e.regno)));
       list.forEach((a) => { if (!a.excl && !here.has(a.regno)) { a.excl = true; a.home = true; a.exclWhy = "途中帰郷?"; } });
     }
-    const cmp = (a, b) => (b.excl ? 0 : 1) - (a.excl ? 0 : 1) || (b.n ? 1 : 0) - (a.n ? 1 : 0)
-      || (b.rate ?? 0) - (a.rate ?? 0) || wCmp(a.w, b.w);
     list.sort(cmp);
     list.forEach((a, i) => { a.rank = a.excl || !a.n ? null : i + 1; });
     const restAny = list.some((a) => a.rest.length);
-    return { list, finished: !restAny, day: n0 };
+    return { list, finished: !restAny, day: n0, gp: gpOut, title: gpOut ? "シリーズ戦" : null };
   })();
   cache[ck] = { t: Date.now(), p };
   return p;
@@ -2461,6 +2496,7 @@ async function kakeConds(date, code, race) {
     // 準優進出戦がある節は、進出戦の着順で準優が決まるので得点率の条件は使わない
     const today = (await dayFile(date))?.venues?.[code];
     if (/準優進出/.test(race.name || "") || Object.values(today?.races || {}).some((r) => /準優進出/.test(r.name || ""))) return {};
+    if (isTrial(race.name)) return {};  // グランプリのトライアルは勝負駆けの補正をかけない(18人の予選で決めた倍率のため)
     const sp = await seriesPoints(date, code);
     if (!sp) return {};
     const byReg = Object.fromEntries(sp.list.map((a) => [a.regno, a]));
@@ -2491,10 +2527,10 @@ function rankIf(sp, a, addPts, k) {
 const f2 = (x) => x == null ? "-" : x.toFixed(2);
 
 const ptsSeatChips = (id) => chipRow(id, [["18", "準優18人"], ["12", "12人"], ["6", "優出6人"]], String(PT.seats));
-const ptsStatus = (sp) => sp.finished ? "予選の成績（予選は終わっています）" : `${sp.day}日目まで${state.date === nowJST().date ? "（今日の分は速報を含む）" : ""}`;
+const ptsStatus = (sp) => sp.finished ? (sp.seats ? `${sp.title}の成績（終わっています）` : "予選の成績（予選は終わっています）") : `${sp.day}日目まで${state.date === nowJST().date ? "（今日の分は速報を含む）" : ""}`;
 // 得点早見表(このレースの6人)。出走表の下に出す
 function ptsQuickCard(sp, race) {
-  const S = PT.seats;
+  const S = sp.seats || PT.seats;
   const byReg = Object.fromEntries(sp.list.map((a) => [a.regno, a]));
   const cols = race.entries.map((e) => {
     const a = byReg[e.regno];
@@ -2523,9 +2559,9 @@ function ptsQuickCard(sp, race) {
   const needRow = row("必要点", ({ a, need, m }) => `<td class="ptsb">${!a || a.excl ? "-" : !m ? '<small class="sub">走了</small>' : need === "×" ? '<span class="ptx">×</span><br><small class="sub">届かない</small>' : `${need}<br><small class="sub">残${m}走</small>`}</td>`);
   const nextRow = row("対象<br>レース", ({ a, tgt }) => `<td>${!a || !tgt ? "-" : `<span class="ptnx ${tgt.date === state.date && tgt.no === race.no ? "cur" : ""}">${tgt.date !== state.date ? "明日" : ""}${tgt.no}R</span><br><small class="sub">${esc(PTS_NAME[tgt.kind])}</small>`}</td>`);
   const restRow = row("残り", ({ a }) => `<td><small>${!a || !a.rest.length ? "-" : a.rest.map((x) => `${x.date !== state.date ? "明" : ""}${x.no}R`).join("・")}</small></td>`);
-  return `<div class="card"><h2>得点早見表</h2>
+  return `<div class="card"><h2>得点早見表${sp.title ? `（${esc(sp.title)}）` : ""}</h2>
       <div class="meta"><span>${esc(ptsStatus(sp))}</span></div>
-      ${ptsSeatChips("ptseat")}
+      ${sp.seats ? `<div class="note keep">${S}位以内が勝ち上がり。配点 ${PTS_TBL[sp.list.find((a) => a.res[0] || a.rest[0])?.res[0]?.kind || sp.list[0]?.rest[0]?.kind || "t1"].join("・")}点。同率は上の着の数 → 獲得賞金順位で並べています。</div>` : ptsSeatChips("ptseat")}
       <div class="tbl"><table class="ptt"><thead><tr><th></th>${head}</tr></thead><tbody>
         ${rankRow}${rateRow}${kRows}${needRow}${nextRow}${restRow}</tbody></table></div>
       <div class="note keep">赤 = その着なら${S}位以内（他の選手が今のままの場合）。必要点 = 残りのレースの合計で、今の${S}位（自分以外）の得点率に並ぶのに要る点。他の選手も走るのでボーダーは上がることが多いです。全体の順位は「得点率」タブ。</div>
@@ -2533,11 +2569,13 @@ function ptsQuickCard(sp, race) {
 }
 // 出走表の下: 予選中だけ早見表を出す
 async function fillPtsQuick(v, race) {
-  const sp = await seriesPoints(state.date, state.venue);
+  let sp = await seriesPoints(state.date, state.venue);
+  // グランプリのトライアルのレースはトライアルの得点で出す
+  if (sp?.gp && isTrial(race.name)) sp = sp.gp[trialKind(race.name)];
   const box = $("ptsBox");
   if (!box || state.dtab !== "card" || !sp || !sp.list.length || sp.finished) return;
   box.innerHTML = ptsQuickCard(sp, race);
-  $("ptseat").querySelectorAll("button").forEach((b) => b.onclick = () => { PT.seats = Number(b.dataset.p); store.set("ptSeats", b.dataset.p); fillPtsQuick(v, race); });
+  if ($("ptseat")) $("ptseat").querySelectorAll("button").forEach((b) => b.onclick = () => { PT.seats = Number(b.dataset.p); store.set("ptSeats", b.dataset.p); fillPtsQuick(v, race); });
 }
 
 // 勝負駆けの検証(scripts なし・2023/11〜2026/11 の準優がある962節を、今の得点率の計算(kakeConds)で集計した固定値。準優進出戦の節は除く)
@@ -2577,23 +2615,38 @@ async function drawPtsTab(v, race) {
   if (state.dtab !== "pts") return;
   const box = $("view-race");
   if (!sp || !sp.list.length) { box.innerHTML = '<div class="empty">この節の予選の成績がまだありません。</div>'; return; }
-  const S = PT.seats;
   const inRace = new Set(race.entries.map((e) => e.regno));
   const boatOf = Object.fromEntries(race.entries.map((e) => [e.regno, e.boat]));
-  let lineDone = false;
-  const trs = sp.list.map((a) => {
-    let pre = "";
-    if (!lineDone && (a.excl || !a.rank || a.rank > S)) { lineDone = true; pre = `<tr class="ptline"><td colspan="6">── ${S}位ボーダー ${f2(sp.list.filter((x) => !x.excl && x.n)[S - 1]?.rate ?? null)} ──</td></tr>`; }
-    const seq = a.res.map((x) => `<span class="ptq ${x.mark === "1" ? "p1" : /^[FLK失欠?]/.test(x.mark) || x.mark === "出遅" ? "ptx" : ""}">${esc(x.mark === "失格" ? "失" : x.mark === "欠場" ? "欠" : x.mark === "出遅" ? "L" : x.mark)}</span>`).join("");
-    return `${pre}<tr class="${inRace.has(a.regno) ? "ptme" : ""}"><td>${a.excl ? `<span class="ptx">${a.home ? "帰郷" : "除外"}</span><br><small class="sub">${esc(a.exclWhy)}</small>` : a.rank ?? "-"}</td>
-      <td class="name">${inRace.has(a.regno) ? `<span class="waku w${boatOf[a.regno]}" style="width:20px;height:20px;line-height:18px;font-size:12px">${boatOf[a.regno]}</span> ` : ""}${esc(a.name)} <small>${esc(a.cls || "")}</small></td><td class="ptsb">${f2(a.rate)}</td><td><small>${a.pts}/${a.n}</small></td>
-      <td style="text-align:left">${seq}</td><td><small>${a.rest.map((x) => `${x.date !== state.date ? "明" : ""}${x.no}R`).join("・") || "-"}</small></td></tr>`;
-  }).join("");
+  const rowsOf = (g, S, what) => {
+    let lineDone = false;
+    return g.list.map((a) => {
+      let pre = "";
+      if (!lineDone && (a.excl || !a.rank || a.rank > S)) { lineDone = true; pre = `<tr class="ptline"><td colspan="6">── ${S}位ボーダー${what ? `（${what}）` : ""} ${f2(g.list.filter((x) => !x.excl && x.n)[S - 1]?.rate ?? null)} ──</td></tr>`; }
+      const seq = a.res.map((x) => `<span class="ptq ${x.mark === "1" ? "p1" : /^[FLK失欠?]/.test(x.mark) || x.mark === "出遅" ? "ptx" : ""}${x.kind === "t1" && !g.seats ? " pttr" : ""}">${esc(x.mark === "失格" ? "失" : x.mark === "欠場" ? "欠" : x.mark === "出遅" ? "L" : x.mark)}</span>`).join("");
+      return `${pre}<tr class="${inRace.has(a.regno) ? "ptme" : ""}"><td>${a.excl ? `<span class="ptx">${a.home ? "帰郷" : "除外"}</span><br><small class="sub">${esc(a.exclWhy)}</small>` : a.rank ?? "-"}</td>
+        <td class="name">${inRace.has(a.regno) ? `<span class="waku w${boatOf[a.regno]}" style="width:20px;height:20px;line-height:18px;font-size:12px">${boatOf[a.regno]}</span> ` : ""}${esc(a.name)} <small>${esc(a.cls || "")}</small>${g.seats && a.prize < 99 ? ` <small class="sub">賞金${a.prize}位</small>` : ""}</td><td class="ptsb">${f2(a.rate)}</td><td><small>${a.pts}/${a.n}</small></td>
+        <td style="text-align:left">${seq}</td><td><small>${a.rest.map((x) => `${x.date !== state.date ? "明" : ""}${x.no}R`).join("・") || "-"}</small></td></tr>`;
+    }).join("");
+  };
+  const S = PT.seats;
+  const trs = rowsOf(sp, S, "");
+  const head = '<thead><tr><th>順位</th><th>選手</th><th>得点率</th><th>点/走</th><th>今節成績</th><th>残り</th></tr></thead>';
+  const trialCard = (k) => {
+    const g = sp.gp?.[k];
+    if (!g) return "";
+    return `<div class="card"><h2>グランプリ ${esc(g.title)} 得点率</h2>
+      <div class="meta"><span>${esc(ptsStatus(g))}</span><span>${g.list.length}人</span></div>
+      <div class="tbl"><table class="ptl">${head}<tbody>${rowsOf(g, 6, k === "t1" ? "トライアル2ndへ" : "優勝戦へ")}</tbody></table></div>
+      <div class="note keep">配点 ${PTS_TBL[k].join("・")}点（1〜6着）、選手責任外の欠場・失格は${PTS_OUT[k]}点（2026年からのルール）。${k === "t1" ? "上位6人がトライアル2ndへ、7〜12位はこの得点を持ってシリーズ戦へ。" : "トライアル1stの得点は持ち越しません。上位6人が優勝戦へ、7〜12位は順位決定戦へ。"}同率は上の着の数 → 獲得賞金順位で並べています（公式の決め方と違うことがあります）。選手責任の失格は0点で1走、F・出遅れ・妨害失格は除外として扱っています。</div>
+    </div>`;
+  };
   box.innerHTML = `
-    <div class="card"><h2>節間 得点率ランキング</h2>
+    ${sp.gp ? trialCard(sp.gp.t2 ? "t2" : "t1") + (sp.gp.t2 ? trialCard("t1") : "") : ""}
+    <div class="card"><h2>節間 得点率ランキング${sp.gp ? "（シリーズ戦）" : ""}</h2>
       <div class="meta"><span>${esc(ptsStatus(sp))}</span><span>${sp.list.length}人</span></div>
+      ${sp.gp ? `<div class="note keep">トライアルのレースはここに入れていません。トライアル1stで敗退した選手は、1stの2走（1stの配点のまま。<span class="ptq pttr">枠付き</span>の着）を持って入ります${sp.gp.t1?.finished ? "" : "（1stが終わると入ります）"}。</div>` : ""}
       ${ptsSeatChips("ptseat")}
-      <div class="tbl"><table class="ptl"><thead><tr><th>順位</th><th>選手</th><th>得点率</th><th>点/走</th><th>今節成績</th><th>残り</th></tr></thead><tbody>${trs}</tbody></table></div>
+      <div class="tbl"><table class="ptl">${head}<tbody>${trs}</tbody></table></div>
       <div class="note keep">色付きの行は${race.no}Rの選手（枠番つき）。同率は 1着の数 → 2着の数 → … の順に並べています（公式の決め方と違うことがあります）。最後の予選の日の番組にいない選手は途中帰郷とみなして外しています。準優進出戦がある節は、進出戦の1〜3着が準優に乗り、残りは進出戦の着順 → 得点率の順に決まります（過去65節で約94%一致）。</div>
     </div>
     ${kakeCard(race)}

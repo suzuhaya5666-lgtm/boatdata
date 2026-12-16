@@ -23,7 +23,7 @@ function pick(name) {
 }
 const NAMES = ["ZERO", "CLS_NUM", "demeQ", "demeAdjust", "featGroups", "defaultMask", "raceKind", "ladyCC", "biasFor", "demeTri", "ARE", "WIND", "areWind", "areOf",
   // 勝負駆けの補正(節間の得点率から条件を出す)
-  "PTS_TBL", "ptsKind", "wCmp", "addDay", "dayPath", "isPrelimDay", "prelimRaces", "raceOutcome", "seriesPoints", "borderOthers", "statusText",
+  "PTS_TBL", "PTS_OUT", "isTrial", "trialKind", "ptsKind", "wCmp", "addDay", "dayPath", "isPrelimDay", "prelimRaces", "raceOutcome", "seriesPoints", "borderOthers", "statusText",
   "KAKE_ADJ", "SG_FIRST", "sgFirstCourses", "kakeRules", "kakeTri", "kakeLabels", "kakeByCourse", "isPrelimFinal", "kakeConds",
   // 自動の仮想スリット(画面の出目確率と同じ)
   "SLIT_LV", "slitRatio", "slitStOf", "slitAuto", "slitTri", "SLIT_WARN_X", "SLIT_GAP_K", "slitWarnOf", "SLIT_AUTO_W", "SLIT_AUTO_WS", "slitAutoW", "slitAutoWarn", "SLIT_CONF_HI", "slitConfOf", "slitApply",
