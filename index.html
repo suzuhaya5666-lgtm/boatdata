@@ -597,14 +597,17 @@ async function drawHomeHot() {
   if (!all.length) { $("view-race").innerHTML = '<div class="empty">この日の開催はありません。</div>'; return; }
   // かたいレース: 画面の寄せ方の出目で、2連単の1番手の確率が境目以上。境目は選べる(この端末に保存)
   // 検証(正確性重視、2025/10〜): 40%以上は全体の約1割(10場で1日12R前後)で1番手の的中40%、45%以上は約4%で43%、50%以上は約1.5%で48%。予想は実際より4〜6pt高め
+  // 荒れそうなレースとかたいレースは別のカードに分ける(2026/12/20)
   const KATAI_TS = [35, 40, 45, 50];
   const kt = Number(store.get("kataiT")) || 40;
-  $("view-race").innerHTML = `<div class="card"><h2>注目レース</h2>
-    <div class="orow"><span>かたいレース <small class="cnt">（2連単の1番手の確率）</small></span><span class="seg">${KATAI_TS.map((t) => `<button class="pill2 ${t === kt ? "on" : ""}" data-kt="${t}">${t}%以上</button>`).join("")}</span></div>
-    <div id="hotList"><div class="note keep" id="hotProg">計算中…</div></div>
-    <div class="note">荒れ注意以上（出目確率の上位10点の合計40%未満）と、オッズ割れ（3連単1番人気12倍以上）・激アツ（蒲郡・下関で荒れ注意以上×割れ）。オッズは締切25分前から。かたいは、今の予想の寄せ方の出目で2連単の1番手の確率が選んだ境目以上のレース（40%以上で1番手の的中は約4割。表示の確率は実際より少し高めに出ます）。終わったレースは結果も出します。</div></div>`;
+  $("view-race").innerHTML = `<div class="card"><h2>注目レース（荒れそうなレース）</h2><div id="hotList"><div class="note keep hotProg">計算中…</div></div>
+    <div class="note">荒れ注意以上（出目確率の上位10点の合計40%未満）と、オッズ割れ（3連単1番人気12倍以上）・激アツ（蒲郡・下関で荒れ注意以上×割れ）。オッズは締切25分前から。終わったレースは結果も出します。</div></div>
+    <div class="card"><h2>注目レース（かたいレース）</h2>
+    <div class="orow"><span>2連単の1番手の確率</span><span class="seg">${KATAI_TS.map((t) => `<button class="pill2 ${t === kt ? "on" : ""}" data-kt="${t}">${t}%以上</button>`).join("")}</span></div>
+    <div id="kataiList"><div class="note keep hotProg">計算中…</div></div>
+    <div class="note">今の予想の寄せ方の出目で、2連単の1番手の確率が選んだ境目以上のレース（40%以上で1番手の的中は約4割。表示の確率は実際より少し高めに出ます）。終わったレースは2連単の結果も出します。</div></div>`;
   document.querySelectorAll("[data-kt]").forEach((b) => b.onclick = () => { store.set("kataiT", b.dataset.kt); drawHomeHot(); });
-  const hits = [];
+  const hits = [], kats = [];
   let done = 0;
   for (const { code, r } of all) {
     let a = null, o = null, res = null, k2 = null;
@@ -615,38 +618,34 @@ async function drawHomeHot() {
     if (state.screen !== "home" || state.htab !== "hot" || state.date !== date) return;
     done++;
     const h = hotOf(a, o, code);
-    const katai = k2 && k2[1] * 100 >= kt ? { k: k2[0], p: k2[1] } : null;
-    if ((a && a.lvl >= 2) || h.split || katai) hits.push({ code, r, a, o, h, res, katai });
-    const pg = $("hotProg");
-    if (pg) pg.textContent = `計算中… ${done}/${all.length}`;
+    if ((a && a.lvl >= 2) || h.split) hits.push({ code, r, a, o, h, res });
+    if (k2 && k2[1] * 100 >= kt) kats.push({ code, r, res, katai: { k: k2[0], p: k2[1] } });
+    document.querySelectorAll(".hotProg").forEach((pg) => { pg.textContent = `計算中… ${done}/${all.length}`; });
   }
   const over = (x) => !!x.res || (date < now.date) || (date === now.date && x.r.deadline && x.r.deadline <= now.time);
-  const up = hits.filter((x) => !over(x)).sort((p, q) => (p.r.deadline || "").localeCompare(q.r.deadline || ""));
-  const fin = hits.filter(over).sort((p, q) => (p.r.deadline || "").localeCompare(q.r.deadline || ""));
+  const byT = (p, q) => (p.r.deadline || "").localeCompare(q.r.deadline || "");
+  const head = (x, badge) => `<span class="ht">${esc(x.r.deadline || "")}</span><span class="hv">${esc(state.index.venues[x.code])} ${x.r.no}R</span><span class="hb">${badge}</span>`;
   const row = (x) => {
     const y = x.res?.payouts?.["3連単"]?.[0];
-    const are = (x.a && x.a.lvl >= 2) || x.h.split;
-    if (!are && x.katai) {   // かたいだけのレース
-      const y2 = x.res?.payouts?.["2連単"]?.[0], hit = y2 && y2.combo === x.katai.k;
-      return `<button class="hotrow" data-go="${x.code}_${x.r.no}">
-        <span class="ht">${esc(x.r.deadline || "")}</span><span class="hv">${esc(state.index.venues[x.code])} ${x.r.no}R</span>
-        <span class="hb"><span class="arebadge katai">かたい</span></span>
-        <span class="hs">2連単 ${esc(x.katai.k)} ${(x.katai.p * 100).toFixed(0)}%${y2 ? ` ／ <b class="${hit ? "plus" : ""}">${esc(y2.combo)} ${y2.yen.toLocaleString()}円${hit ? "（的中）" : ""}</b>` : ""}</span></button>`;
-    }
-    return `<button class="hotrow" data-go="${x.code}_${x.r.no}">
-      <span class="ht">${esc(x.r.deadline || "")}</span><span class="hv">${esc(state.index.venues[x.code])} ${x.r.no}R</span>
-      <span class="hb">${x.h.combo ? "" : areBadge(x.a)}${hotBadge(x.h, x.o)}</span>
+    return `<button class="hotrow" data-go="${x.code}_${x.r.no}">${head(x, `${x.h.combo ? "" : areBadge(x.a)}${hotBadge(x.h, x.o)}`)}
       <span class="hs">${x.a ? `上位10点 ${(x.a.s * 100).toFixed(0)}%` : ""}${y ? ` ／ <b class="${y.yen >= 10000 ? "manc" : ""}">${esc(y.combo)} ${y.yen.toLocaleString()}円</b>` : ""}</span></button>`;
   };
-  $("hotList").innerHTML = (up.length ? `<h3 class="hh">これから</h3>${up.map(row).join("")}` : (date >= now.date ? '<div class="note keep">これからのレースに該当なし。</div>' : ""))
-    + (fin.length ? (() => {
-      const fk = fin.filter((x) => x.katai && !((x.a && x.a.lvl >= 2) || x.h.split)), fa = fin.filter((x) => !fk.includes(x));
-      const kh = fk.filter((x) => x.res?.payouts?.["2連単"]?.[0]?.combo === x.katai.k).length;
-      return `<h3 class="hh">終わったレース（荒れ ${fa.filter((x) => (x.res?.payouts?.["3連単"]?.[0]?.yen || 0) >= 10000).length}/${fa.length}本が万舟${fk.length ? `・かたい ${kh}/${fk.length}本で2連単1番手が的中` : ""}）</h3>${fin.map(row).join("")}`;
-    })() : "");
-  $("hotList").querySelectorAll("[data-go]").forEach((b) => b.onclick = () => {
+  const krow = (x) => {
+    const y2 = x.res?.payouts?.["2連単"]?.[0], hit = y2 && y2.combo === x.katai.k;
+    return `<button class="hotrow" data-go="${x.code}_${x.r.no}">${head(x, '<span class="arebadge katai">かたい</span>')}
+      <span class="hs">2連単 ${esc(x.katai.k)} ${(x.katai.p * 100).toFixed(0)}%${y2 ? ` ／ <b class="${hit ? "plus" : ""}">${esc(y2.combo)} ${y2.yen.toLocaleString()}円${hit ? "（的中）" : ""}</b>` : ""}</span></button>`;
+  };
+  const list = (xs, rf, finHead) => {
+    const up = xs.filter((x) => !over(x)).sort(byT), fin = xs.filter(over).sort(byT);
+    return (up.length ? `<h3 class="hh">これから</h3>${up.map(rf).join("")}` : (date >= now.date ? '<div class="note keep">これからのレースに該当なし。</div>' : ""))
+      + (fin.length ? `<h3 class="hh">終わったレース（${finHead(fin)}）</h3>${fin.map(rf).join("")}` : "");
+  };
+  $("hotList").innerHTML = list(hits, row, (fin) => `${fin.filter((x) => (x.res?.payouts?.["3連単"]?.[0]?.yen || 0) >= 10000).length}/${fin.length}本が万舟`);
+  $("kataiList").innerHTML = list(kats, krow, (fin) => `${fin.filter((x) => x.res?.payouts?.["2連単"]?.[0]?.combo === x.katai.k).length}/${fin.length}本で2連単1番手が的中`);
+  const all2 = [...hits, ...kats];
+  document.querySelectorAll("#hotList [data-go], #kataiList [data-go]").forEach((b) => b.onclick = () => {
     const [v, no] = b.dataset.go.split("_");
-    state.dtab = over(hits.find((x) => `${x.code}_${x.r.no}` === b.dataset.go)) ? "result" : "deme";
+    state.dtab = over(all2.find((x) => `${x.code}_${x.r.no}` === b.dataset.go)) ? "result" : "deme";
     go("detail", { venue: v, race: Number(no) });
   });
 }
