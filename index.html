@@ -46,7 +46,9 @@
   .datenav .label input { position: absolute; inset: 0; opacity: 0; width: 100%; }
   .datenav .label .cal { font-size: 15px; margin-left: 4px; }
   .back { border: 0; background: none; color: var(--accent); padding: 4px 0; font-weight: 600; }
-  .memo input.mchk { width: 20px; height: 20px; margin: 0; }
+  .memo input.mchk, .bdt input.mchk { width: 20px; height: 20px; margin: 0; }
+  .mform { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .mform input[type=text] { width: 9em; } .mform input, .mform select { font-size: 16px; }
   .memo tr.msel td { background: #fff4e6; }
   .dlrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .dl { font-size: 13px; color: var(--sub); white-space: nowrap; }
@@ -4438,7 +4440,10 @@ const BT = { src: "user", strat: "post_hon", scope: "all", year: null, month: nu
 const yenT = (v) => `${v > 0 ? "+" : v < 0 ? "-" : "±"}${Math.abs(v).toLocaleString()}円`;
 const yenN = (v) => `${v > 0 ? "+" : v < 0 ? "-" : "±"}${Math.abs(v).toLocaleString()}`;
 const pmc = (v) => v > 0 ? "plus" : v < 0 ? "minus" : "";
-const vname = (c) => state.index?.venues?.[c] || c;
+// 全24場の名前(ユーザー収支で、このサイトで出していない場の買い目も入れられるように)
+const ALL_VNAMES = { "01": "桐生", "02": "戸田", "03": "江戸川", "04": "平和島", "05": "多摩川", "06": "浜名湖", "07": "蒲郡", "08": "常滑", "09": "津", "10": "三国", "11": "びわこ", "12": "住之江",
+  "13": "尼崎", "14": "鳴門", "15": "丸亀", "16": "児島", "17": "宮島", "18": "徳山", "19": "下関", "20": "若松", "21": "芦屋", "22": "福岡", "23": "唐津", "24": "大村" };
+const vname = (c) => state.index?.venues?.[c] || ALL_VNAMES[c] || c;
 
 function memoEntries() {
   const out = [];
@@ -4473,7 +4478,9 @@ async function userRaces() {
     const day = await cached(`data/races/${e.date.slice(0, 4)}/${e.date.replace(/-/g, "")}.json`);
     const race = day?.venues?.[e.code]?.races?.[e.no];
     let po = hasPay(race?.payouts) ? race.payouts : null;
-    if (!po && e.date >= recent) { const r = await liveRes(e.date, e.code, e.no); if (hasPay(r?.payouts)) po = r.payouts; }
+    if (!po && e.date >= recent && day?.venues?.[e.code]) { const r = await liveRes(e.date, e.code, e.no); if (hasPay(r?.payouts)) po = r.payouts; }
+    // このサイトで出していない場: 全場の払戻(data/pay_all、毎晩の結果の取得で作る)
+    if (!po) { const pa = await cached(`data/pay_all/${e.date.slice(0, 4)}/${e.date.replace(/-/g, "")}.json`).catch(() => null); const x = pa?.[e.code]?.[String(e.no)]; if (hasPay(x)) po = x; }
     const items = e.list.map((m) => ({ ...m, pay: po ? memoPay(po, m) : null }));
     const sum = (f) => items.filter(f).reduce((a, m) => [a[0] + (m.amt || 0), a[1] + (m.pay || 0)], [0, 0]);
     const [inv, ret] = sum(() => true), [invB, retB] = sum((m) => m.bought);
@@ -4576,7 +4583,58 @@ async function renderBets() {
         <tr><th>的中率</th><th>回収率</th><th>的中率</th><th>回収率</th></tr></thead><tbody>${trs}</tbody></table></div>
       <div class="note keep">${bt ? `検証: ${esc(bt.from)}〜${esc(bt.to)} のレース（予想の学習に使っていない期間・最終オッズがあるレース・枠なりのみ）で、今の予想と同じ選び方で毎レース1点100円買った場合。オッズは締切後の最終オッズなので、期待値やオッズで選ぶ買い方（バランス・2連単期待値・穴・穴12点・切替）は実際より少し良く出ます。節間成績・「予想の寄せ方」の補正は入っていません。` : "検証データがまだありません。"}<br>実績: 保存した予想を結果と照らした全期間の数字。的中率は、買ったレースのうち当たったレースの割合。行を押すと、その買い方に切り替わります。</div></div>`;
   }
-  box.innerHTML = head + empty + summary + cal + cmp;
+  // 手で入れる買い目(全24場。このサイトで出していない場も)。買い目メモと同じ所に保存し、結果が出たら同じように照らす
+  const manual = user ? (() => {
+    const mf = BT.mform || (BT.mform = { date: now, code: "01", no: 1, t: "3t" });
+    const pendL = races.filter((r) => !r.done).flatMap((r) => r.items.map((m) => ({ r, m }))).sort((a, b) => (a.r.date + a.r.code).localeCompare(b.r.date + b.r.code) || a.r.no - b.r.no);
+    return `<div class="card"><h2 style="font-size:16px">買い目を手で入れる <small class="cnt">全24場</small></h2>
+      <div class="mform">
+        <input type="date" id="mfdate" value="${mf.date}">
+        ${sel("mfcode", Object.keys(ALL_VNAMES).sort().map((c) => [c, `${c} ${ALL_VNAMES[c]}`]), mf.code)}
+        ${sel("mfno", Array.from({ length: 12 }, (_, i) => [i + 1, `${i + 1}R`]), mf.no)}
+        ${sel("mft", Object.entries(ONAME), mf.t)}
+        <input type="text" id="mfk" inputmode="numeric" placeholder="組番 例 1-2-3" autocomplete="off">
+        <span><input type="number" id="mfamt" class="amt" min="1" step="1" value="1"><small>00円</small></span>
+        <button class="pill2 on" id="mfadd">追加</button>
+      </div>
+      <div class="note keep" id="mfmsg">組番は数字だけでも入ります（123 → 1-2-3、3連複・2連複・拡連複は順番を問いません）。手で入れた買い目は「購入」の印つきで入ります。結果は、このサイトで出している場はすぐ、ほかの場はその日の夜（23時半ごろ）に照らします。</div>
+      ${pendL.length ? `<div class="tbl"><table class="cmp bdt"><thead><tr><th></th><th>レース</th><th>買い目</th><th>金額</th></tr></thead><tbody>${pendL.map(({ r, m }) =>
+        `<tr><td><input type="checkbox" class="mchk" data-mpend="${r.date}|${r.code}|${r.no}|${m.t}|${m.k}"></td><td>${r.date.slice(5).replace("-", "/")} ${esc(vname(r.code))} ${r.no}R</td><td>${esc(m.k)}<br><small class="cnt">${ONAME[m.t]}</small></td><td class="y">${(m.amt || 0).toLocaleString()}円</td></tr>`).join("")}</tbody></table></div>
+        <div style="text-align:center;margin-top:8px"><button class="pill2" id="mpdel">選んだ買い目を削除</button></div>
+        <div class="note keep">結果待ちの買い目（買い目メモで入れた分も含む）。</div>` : ""}
+    </div>`;
+  })() : "";
+  box.innerHTML = head + manual + empty + summary + cal + cmp;
+  if (user) {
+    const mf = BT.mform, msg = (t) => { const el = $("mfmsg"); if (el) el.textContent = t; };
+    ["mfdate", "mfcode", "mfno", "mft"].forEach((id) => $(id).onchange = (e) => { const k = { mfdate: "date", mfcode: "code", mfno: "no", mft: "t" }[id]; mf[k] = id === "mfno" ? Number(e.target.value) : e.target.value; });
+    $("mfadd").onclick = () => {
+      const t = mf.t, need = { "3t": 3, "3f": 3, "2t": 2, "2f": 2, k: 2, "1t": 1, "1f": 1 }[t];
+      let ds = ($("mfk").value.match(/[1-6]/g) || []);
+      if (ds.length !== need || new Set(ds).size !== need) { msg(`${ONAME[t]}は1〜6の違う数字を${need}つ入れてください`); return; }
+      if (!ORDERED[t]) ds = ds.sort();
+      const k = ds.join(ORDERED[t] || need === 1 ? "-" : "=");
+      const amt = Math.max(1, Math.round(Number($("mfamt").value) || 0)) * 100;
+      const key = `memo_${mf.date}_${mf.code}_${mf.no}`;
+      let l = [];
+      try { l = JSON.parse(localStorage.getItem(key) || "[]") || []; } catch (e) { l = []; }
+      const ex = l.find((m) => m.t === t && m.k === k);
+      if (ex) { ex.amt = (ex.amt || 0) + amt; ex.bought = true; } else l.push({ t, k, amt, bought: true, manual: true });
+      try { localStorage.setItem(key, JSON.stringify(l)); } catch (e) { msg("この端末では保存できませんでした"); return; }
+      renderBets();
+    };
+    const pd = $("mpdel");
+    if (pd) pd.onclick = () => {
+      const chk = [...box.querySelectorAll("[data-mpend]:checked")].map((c) => c.dataset.mpend.split("|"));
+      if (!chk.length) return;
+      const by = {};
+      chk.forEach(([d, c, no, t, k]) => { (by[`memo_${d}_${c}_${no}`] = by[`memo_${d}_${c}_${no}`] || []).push(`${t}|${k}`); });
+      Object.entries(by).forEach(([key, del]) => {
+        try { const l = (JSON.parse(localStorage.getItem(key) || "[]") || []).filter((m) => !del.includes(`${m.t}|${m.k}`)); l.length ? localStorage.setItem(key, JSON.stringify(l)) : localStorage.removeItem(key); } catch (e) { /* なし */ }
+      });
+      renderBets();
+    };
+  }
 
   box.querySelectorAll("[data-bsrc]").forEach((b) => b.onclick = () => { BT.src = b.dataset.bsrc; renderBets(); });
   box.querySelectorAll("[data-bst]").forEach((b) => b.onclick = () => { BT.strat = b.dataset.bst; renderBets(); });

@@ -321,6 +321,29 @@ def parse_results(lines):
 
 
 # ---------------------------------------------------------------- まとめ
+def pay_all_path(d):
+    """全24場の払戻(ユーザー収支で、このサイトで出していない場の買い目も照らすため)"""
+    return os.path.join(DATA, "pay_all", f"{d:%Y}", f"{d:%Y%m%d}.json")
+
+
+def write_pay_all(d, kt):
+    """成績ファイル(全場)から {場: {R: 払戻}} を作って保存する。払戻の形は races の payouts と同じ"""
+    if not kt:
+        return
+    out = {}
+    for code, lines in sections(kt, "K", all_venues=True).items():
+        res = parse_results(lines)
+        pays = {str(no): {b: [{"combo": x["combo"], "yen": x["yen"]} for x in xs] for b, xs in r["payouts"].items()}
+                for no, r in res.items() if r.get("payouts")}
+        if pays:
+            out[code] = pays
+    if not out:
+        return
+    os.makedirs(os.path.dirname(pay_all_path(d)), exist_ok=True)
+    with open(pay_all_path(d), "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
+
+
 def day_path(d):
     return os.path.join(DATA, "races", f"{d:%Y}", f"{d:%Y%m%d}.json")
 
@@ -372,6 +395,7 @@ def process(d, reparse, results_only=False):
         return None
     ks = sections(kt, "K") if kt else {}
     bs = sections(bt, "B") if bt else {}
+    write_pay_all(d, kt)
     for code in VENUES:
         prog = parse_program(bs[code]) if code in bs else {}
         res = parse_results(ks[code]) if code in ks else {}
