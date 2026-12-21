@@ -421,6 +421,32 @@ def main():
     g_o6 = [0, 0]
     g_ds = [0, 0]
     max_regno = 0
+    # チルト跳ね(展示でチルト+1.0以上)と、号艇ごとの外付け(枠より外のコース)。チルトは直前情報(before・before_past・before_other)
+    stj = collections.defaultdict(lambda: [0, 0])
+    sob = collections.defaultdict(lambda: [0, 0])
+    g_tj = [0, 0]
+    g_ob = [[0, 0] for _ in range(7)]
+    _bday = {}
+
+    def before_of(day, code, no):
+        if day not in _bday:
+            _bday.clear()
+            d = {}
+            for sub in ("before_other", "before_past"):
+                p_ = os.path.join(DATA, sub, f"{day:%Y}", f"{day:%Y%m%d}.json.gz")
+                if os.path.exists(p_):
+                    with gzip.open(p_, "rt", encoding="utf-8") as f_:
+                        d.update(json.load(f_))
+            bd = os.path.join(DATA, "before", f"{day:%Y%m%d}")
+            if os.path.isdir(bd):
+                for fn in os.listdir(bd):
+                    try:
+                        with open(os.path.join(bd, fn), encoding="utf-8") as f_:
+                            d.setdefault(fn[:-5], json.load(f_))
+                    except Exception:
+                        pass
+            _bday[day] = d
+        return _bday[day].get(f"{code}_{int(no):02d}") or {}
     nkg = collections.defaultdict(lambda: [0, 0])
     prof = {}   # 選手の級別・支部・年齢など(出走表に載った一番新しい値)
     for date, code, race, ents, cat in races:
@@ -456,6 +482,15 @@ def main():
                     for a in (so6[rg], g_o6):
                         a[0] += 1
                         a[1] += int(c == 6)
+                if b <= 5:
+                    for a in (sob[(rg, b)], g_ob[b]):
+                        a[0] += 1
+                        a[1] += int(c > b)
+                tl = ((before_of(date if not isinstance(date, str) else dt.date.fromisoformat(date), code, race["no"]).get("entries") or {}).get(str(b)) or {}).get("tilt")
+                if tl is not None:
+                    for a in (stj[rg], g_tj):
+                        a[0] += 1
+                        a[1] += int(float(tl) >= 1)
                 if b <= 4 and any(bsn[o]["course"] <= b for o in range(b + 1, 7)):
                     for a in (sds[rg], g_ds):
                         a[0] += 1
@@ -622,7 +657,7 @@ def main():
               # まくられたときの残し率 コースごと [全体との差(ロジット、外の数ごとに20走分寄せて回数で平均), 回数, 残った割合]
               "nokoshi": {str(c): noko_dev(regno, c) for c in range(1, 6)},
               # 進入の読み [号艇1〜6ごとの [回数, 枠より内], 内に入ったときのコース1〜6, [1〜5号艇の回数, 6コース], [入られた回数, 外に出た]]
-              "shin": [[sin[(regno, b)] for b in range(1, 7)], stg[regno][1:], so6[regno], sds[regno]]}
+              "shin": [[sin[(regno, b)] for b in range(1, 7)], stg[regno][1:], so6[regno], sds[regno], stj[regno], [sob[(regno, b)] for b in range(1, 6)]]}
         with open(os.path.join(DATA, "stats", "racers", f"{regno}.json"), "w", encoding="utf-8") as f:
             json.dump(rr, f, ensure_ascii=False, separators=(",", ":"))
         pf = rr["prof"] or {}
@@ -634,7 +669,7 @@ def main():
                         fd[k][c][0] += (d[k][0] - d["n"][0]) * d[k][1]
                         fd[k][c][1] += d[k][1]
     with open(os.path.join(DATA, "stats", "shin_g.json"), "w", encoding="utf-8") as f:   # 進入の読みの全体の値
-        json.dump({"in": g_in, "tg": g_tg, "o6": g_o6, "ds": g_ds, "max_regno": max_regno}, f, separators=(",", ":"))
+        json.dump({"in": g_in, "tg": g_tg, "o6": g_o6, "ds": g_ds, "tj": g_tj, "ob": g_ob, "max_regno": max_regno}, f, separators=(",", ":"))
     with open(os.path.join(DATA, "stats", "racer_index.json"), "w", encoding="utf-8") as f:
         json.dump({"period": rperiod, "racers": sorted(rindex)}, f, ensure_ascii=False, separators=(",", ":"))
     print(f"選手検索 {len(rindex)}人")

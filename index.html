@@ -1991,13 +1991,16 @@ function ranks(values) {
 // 選手ごとの回数は stats.py の racers.shin、全体の回数は data/stats/shin_g.json
 // 検証(全24場、新しい4割6.8万R): 枠なりかの当て分け AUC 0.83(場だけ 0.59)、枠なりでないレースで1番手の並びが当たる25%・上位3つに入る61%
 // 展示の進入が出たあとは、展示どおりになる確率をロジスティックで決めて混ぜる(直近2,183R: 本番の並びの対数 −0.626 → −0.518)
-function shinPredict(sm, sg, racersByBoat, regnos, venue, exhOrder) {
+// 2026/12/21 追加: チルト跳ね(展示でチルト+1.0以上の割合)と号艇ごとの外付け率を外へ出る動きの材料に(展示前の対数尤度 −0.6811 → −0.6784)。
+// 展示との合わせ方は展示のある全レース(古い6割で決めて新しい4割 6万R)で決め直し、展示で外付けした艇のチルトが+1.0以上なら展示どおりを強める
+// (本番の並びの対数 展示どおり −0.813 → 合わせる −0.546)。チルトを跳ねずに外へ出るのは、ほぼピット離れの遅れ(ユーザー)
+function shinPredict(sm, sg, racersByBoat, regnos, venue, exhOrder, exhTilt) {
   if (!sm?.moves || !sg?.in) return null;
   const lg = (p) => { p = Math.min(Math.max(p, 1e-4), 1 - 1e-4); return Math.log(p / (1 - p)); };
   const F = [null], TG = [null];
   const g6 = (sg.o6[1] + 1) / (sg.o6[0] + 2), gd = (sg.ds[1] + 1) / (sg.ds[0] + 2);
   for (let b = 1; b <= 6; b++) {
-    const sh = racersByBoat[b]?.shin || [[[0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]], [0, 0, 0, 0, 0, 0], [0, 0], [0, 0]];
+    const sh = racersByBoat[b]?.shin || [[[0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]], [0, 0, 0, 0, 0, 0], [0, 0], [0, 0], [0, 0], [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]];
     const A = sh[0].reduce((x, y) => [x[0] + y[0], x[1] + y[1]], [0, 0]), a = sh[0][b - 1];
     const gp = (sg.in[b][1] + 1) / (sg.in[b][0] + 2);
     const pin = (a[1] + 10 * ((A[1] + 5 * gp) / (A[0] + 5))) / (a[0] + 10);
@@ -2005,15 +2008,19 @@ function shinPredict(sm, sg, racersByBoat, regnos, venue, exhOrder) {
     TG[b] = sh[1].map((v, i) => Math.log((v + 3 * (gt[i] + 0.1) / (gts + 0.6)) / (ts + 3)));
     const p6 = (sh[2][1] + 5 * g6) / (sh[2][0] + 5), pds = (sh[3][1] + 10 * gd) / (sh[3][0] + 10);
     const age = sg.max_regno - Number(regnos[b] || 0);
-    F[b] = [lg(pin), 0, lg(p6), age < 50 ? 1 : 0, age >= 50 && age < 100 ? 1 : 0, age >= 100 && age < 200 ? 1 : 0, Math.log1p(sh[2][0]), lg(pds)];
+    const tj = sh[4] || [0, 0], gtj = sg.tj ? (sg.tj[1] + 1) / (sg.tj[0] + 2) : 0.5;
+    const ob = (sh[5] || [])[b - 1] || [0, 0], gob = sg.ob?.[b] ? (sg.ob[b][1] + 1) / (sg.ob[b][0] + 2) : 0.5;
+    F[b] = [lg(pin), 0, lg(p6), age < 50 ? 1 : 0, age >= 50 && age < 100 ? 1 : 0, age >= 100 && age < 200 ? 1 : 0, Math.log1p(sh[2][0]), lg(pds), 0,
+      lg((tj[1] + 10 * gtj) / (tj[0] + 10)), lg((ob[1] + 10 * gob) / (ob[0] + 10))];
   }
   const gv = sm.g[venue] || 0, B = sm.b;
   const ex = { 0: 1 }, why = {};
   let other = Math.exp(sm.ao);
   sm.moves.forEach(([b, t, o], m) => {
-    const G = [0, 0, 0, 0, 0, 0, 0, 0];
+    const G = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     if (t < b) { G[0] = F[b][0]; G[1] = TG[b][t - 1]; let s = 0; for (let x = t; x < b; x++) s += F[x][7]; G[2] = s / (b - t); }
     if (t === 6) { G[3] = F[b][2]; G[4] = F[b][3]; G[5] = F[b][4]; G[6] = F[b][5]; G[7] = (F[b][3] + F[b][4]) * F[b][6]; }
+    if (t > b) { G[8] = F[b][9]; G[9] = F[b][10]; }
     const u = Math.exp(sm.a[m] + gv + G.reduce((x, y, j) => x + y * B[j], 0));
     ex[o] = (ex[o] || 0) + u;
     if (!why[o] || why[o].u < u) why[o] = { u, b, t };
@@ -2029,7 +2036,9 @@ function shinPredict(sm, sg, racersByBoat, regnos, venue, exhOrder) {
   if (exhOrder) {
     const key = exhOrder.join(""), hit = list.find((x) => x.order.join("") === key);
     const pe = hit ? hit.p : pOther, isW = key === "123456";
-    const z = sm.q[0] + sm.q[1] * (isW ? 1 : 0) + sm.q[2] * Math.log(Math.max(pe, 1e-4)) + sm.q[3] * Math.log(Math.max(1 - pe, 1e-4));
+    // 展示の並びが「1艇だけ外へ出た」で、その艇のチルトが+1.0以上か
+    const tje = hit && hit.why && sm.moves.some(([b, t, o]) => o === hit.o && t > b && Number(exhTilt?.[b]) >= 1) ? 1 : 0;
+    const z = sm.q[0] + sm.q[1] * (isW ? 1 : 0) + sm.q[2] * Math.log(Math.max(pe, 1e-4)) + sm.q[3] * Math.log(Math.max(1 - pe, 1e-4)) + (sm.q[4] || 0) * tje;
     const q = 1 / (1 + Math.exp(-z)), rest = 1 - pe;
     list = list.map((x) => ({ ...x, p: hit && x === hit ? q : rest > 0 ? x.p / rest * (1 - q) : 0 }));
     if (!hit) { pOther = 0; list.push({ o: -1, order: exhOrder, p: q, why: null }); } else pOther = rest > 0 ? pOther / rest * (1 - q) : 0;
@@ -4082,7 +4091,8 @@ async function drawDemeTab(v, race, keepPos) {
     const [sm, sg] = await Promise.all([cached("data/model/shinnyu.json").catch(() => null), cached("data/stats/shin_g.json").catch(() => null)]);
     const exh = bi?.start?.length === 6 ? base.slice(1) : null;
     const reg = Object.fromEntries(race.entries.map((e) => [e.boat, e.regno]));
-    const sp = shinPredict(sm, sg, racers, reg, state.venue, exh);
+    const tilt = Object.fromEntries([1, 2, 3, 4, 5, 6].map((b) => [b, bi?.entries?.[b]?.tilt ?? bi?.entries?.[String(b)]?.tilt]));
+    const sp = shinPredict(sm, sg, racers, reg, state.venue, exh, tilt);
     if (!sp) return "";
     const nm = Object.fromEntries(race.entries.map((e) => [e.boat, e.name || ""]));
     const baseK = base.slice(1).join(""), pBase = sp.list.find((x) => x.order.join("") === baseK)?.p ?? 0;
