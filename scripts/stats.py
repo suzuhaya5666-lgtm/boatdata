@@ -9,6 +9,7 @@
 all=総合 はすべて
 """
 import collections
+import math
 import datetime as dt
 import glob
 import gzip
@@ -399,6 +400,12 @@ def main():
     # 展示のクセ: レース内の展示タイムの速さ(z、速いほど+)の合計と回数。いつも展示タイムが出にくい選手は、展示が悪くても予想より残る
     # 検証(新しい4割 約2.2万R): 3連単の対数尤度 正確性重視 +0.0015±0.0008、補正なし +0.0021 など寄せ方すべてで良くなる
     exq = collections.defaultdict(lambda: [0.0, 0])
+    # イン逃げとそれ以外で分けたコース別成績(2〜6コース): 逃げ [走, 2着, 3着]・逃げ以外 [走, 1着, 2着, 3着]
+    # 検証(新しい4割 約2.2万R、展示のクセの上に): 3連単の対数尤度 補正なし +0.0010・正確性重視 +0.0006・決まり手から組む +0.0008 など寄せ方すべてで良くなる
+    ncn = collections.defaultdict(lambda: [0, 0, 0])
+    nco = collections.defaultdict(lambda: [0, 0, 0, 0])
+    ngn = {c: [0, 0, 0] for c in range(2, 7)}
+    ngo = {c: [0, 0, 0, 0] for c in range(2, 7)}
     prof = {}   # 選手の級別・支部・年齢など(出走表に載った一番新しい値)
     for date, code, race, ents, cat in races:
         km = race.get("kimarite")
@@ -415,6 +422,16 @@ def main():
                 for rg, x in exv:
                     exq[rg][0] += -(x - mu) / sd
                     exq[rg][1] += 1
+        csn = {e["course"]: e for e in ents}
+        if sorted(csn) == [1, 2, 3, 4, 5, 6] and winner is not None:
+            nige = winner is csn[1] and km == "逃げ"
+            for c in range(2, 7):
+                pl = csn[c].get("place")
+                a, g = (ncn[(csn[c]["regno"], c)], ngn[c]) if nige else (nco[(csn[c]["regno"], c)], ngo[c])
+                xs = [1, int(pl == 2), int(pl == 3)] if nige else [1, int(pl == 1), int(pl == 2), int(pl == 3)]
+                for i, x in enumerate(xs):
+                    a[i] += x
+                    g[i] += x
         if code != "02":
             csx = {e["course"]: e for e in ents}
             if sorted(csx) == [1, 2, 3, 4, 5, 6] and winner is not None:
@@ -471,6 +488,21 @@ def main():
     g1 = np.sum([v[0] for v in kc.values()], axis=0)
     gk = {k: np.sum([v[1][k] for v in kc.values()], axis=0) for k in range(2, 7)}
     arm_g = sum(a[1] for a in arm.values()) / max(sum(a[0] for a in arm.values()), 1)
+    def lg(p):
+        p = min(max(p, 1e-6), 1 - 1e-6)
+        return math.log(p / (1 - p))
+
+    def nige_dev(regno, c):
+        a, b, gn, go = ncn[(regno, c)], nco[(regno, c)], ngn[c], ngo[c]
+        pn2 = (a[1] + 20 * (gn[1] + 1) / (gn[0] + 2)) / (a[0] + 20)
+        po1 = (b[1] + 20 * (go[1] + 1) / (go[0] + 2)) / (b[0] + 20)
+        po2 = (b[2] + 20 * (go[2] + 1) / (go[0] + 2)) / (b[0] + 20)
+        gall = max(gn[0] + go[0], 1)
+        n_all = a[0] + b[0]
+        pa1 = (b[1] + 20 * go[1] / gall) / (n_all + 20)
+        pa2 = (a[1] + b[2] + 20 * (gn[1] + go[2]) / gall) / (n_all + 20)
+        return [round(lg(pn2) - lg(pa2), 4), round(lg(po1) - lg(pa1), 4), round(lg(po2) - lg(pa2), 4)]
+
     kabe_g = {c: sum(a[1] for a in kabe[c].values()) / max(sum(a[0] for a in kabe[c].values()), 1) for c in (2, 3)}
 
     def shrink(cnt, g):
@@ -526,7 +558,9 @@ def main():
                        round((kabe[3][regno][1] + KIM_M * kabe_g[3]) / (kabe[3][regno][0] + KIM_M), 4), kabe[3][regno][0],
                        round(kabe_g[2], 4), round(kabe_g[3], 4)],
               # 展示のクセ [いつもの展示の速さ(10走分0へ寄せる、+なら速い), 回数]
-              "exq": [round(exq[regno][0] / (exq[regno][1] + 10), 4), exq[regno][1]]}
+              "exq": [round(exq[regno][0] / (exq[regno][1] + 10), 4), exq[regno][1]],
+              # コースごとの [逃げのときの2着・逃げ以外の1着・逃げ以外の2着] の、分けない率との差(ロジット、20走分寄せる)
+              "nige": {str(c): nige_dev(regno, c) for c in range(2, 7)}}
         with open(os.path.join(DATA, "stats", "racers", f"{regno}.json"), "w", encoding="utf-8") as f:
             json.dump(rr, f, ensure_ascii=False, separators=(",", ":"))
         pf = rr["prof"] or {}

@@ -3235,6 +3235,22 @@ function kuseTri(tri, kq, key) {
   const sm = out.reduce((a, t) => a + t.p, 0);
   return out.map((t) => ({ ...t, p: t.p / sm })).sort((x, y) => y.p - x.p);
 }
+// イン逃げとそれ以外で分けたコース別成績(scripts/stats.py の racers.nige、2〜6コース): [逃げのときの2着・逃げ以外の1着・逃げ以外の2着] の、分けない率との差。
+// 1コースが頭の目には「逃げのときの2着」、ほかの目には「逃げ以外の1着(頭)・2着」の差(コースごとの平均 NIGE_MU を引いたもの)を効かせる。係数は寄せ方ごと(展示のクセの上で決めた固定の値)
+// 検証(2025/10〜2026/12・22,053R、前半で決めて後半で確かめるを入れ替え): 補正なし +0.0010・本命寄り +0.0007・中間 +0.0008・正確性重視 +0.0006・決まり手から組む +0.0008(±0.0005〜0.0006、前後半ともプラス)
+const NIGE_W = {"0": [0.2143, 0.2812, 0.1621], "1": [0.1775, 0.2126, 0.1678], "0.5": [0.1959, 0.2438, 0.1632], "acc": [0.1591, 0.1894, 0.1772], "kim": [0.1796, 0.2824, 0.1529]};
+const NIGE_MU = {"2": [0.444, 0.9868, -0.6354], "3": [0.417, 0.9687, -0.5978], "4": [0.1913, 0.9449, -0.213], "5": [-0.056, 0.8967, 0.0877], "6": [-0.1776, 0.9505, 0.2333]};
+const nigeOf = (racers, order) => [0, 1, 2, 3, 4, 5, 6].map((c) => {
+  const d = c >= 2 ? racers?.[order[c]]?.nige?.[c] : null;
+  return d ? d.map((x, i) => x - NIGE_MU[c][i]) : [0, 0, 0];
+});
+function nigeTri(tri, nz, key) {
+  const w = NIGE_W[key === "acc" || key === "kim" ? key : String(Number(key))];
+  if (!w || !nz || !tri?.length) return tri;
+  const out = tri.map((t) => ({ ...t, p: t.p * Math.exp(t.c[0] === 1 ? w[0] * nz[t.c[1]][0] : w[1] * nz[t.c[0]][1] + w[2] * nz[t.c[1]][2]) }));
+  const sm = out.reduce((a, t) => a + t.p, 0);
+  return out.map((t) => ({ ...t, p: t.p / sm })).sort((x, y) => y.p - x.p);
+}
 function sdLabel(sdP) {
   if (!sdP) return null;
   const av = sdP.avg || [0.367, 0.383, 0.235];
@@ -3531,7 +3547,8 @@ async function computeDeme(race, lean) {
   }
   if (lean !== 0 && lean !== "0") {
     const L = lean ?? leanOf();
-    triK = kuseTri(triK, kuseOf(racers, order), triK !== tri ? "kim" : L === "kim" ? "acc" : L);
+    const kk = triK !== tri ? "kim" : L === "kim" ? "acc" : L;
+    triK = nigeTri(kuseTri(triK, kuseOf(racers, order), kk), nigeOf(racers, order), kk);
   }
   const triB = triK.map((t) => ({ b: t.c.map((c) => order[c]), p: t.p }));
   const prob = {};  // 券種 -> {組番: 確率}
@@ -3690,7 +3707,12 @@ async function drawDemeTab(v, race, keepPos) {
   { const kq = kuseOf(racers, order), baseKey = lean === "kim" ? "acc" : lean;
     triAll = kuseTri(triAll, kq, kimBuild ? "kim" : baseKey);
     if (triAlt) triAlt = kuseTri(triAlt, kq, kimBuild ? baseKey : "kim");
-    if (kq.some((x) => x)) adj.used.push("展示のクセ"); }
+    if (kq.some((x) => x)) adj.used.push("展示のクセ");
+    // イン逃げとそれ以外で分けたコース別成績
+    const nz = nigeOf(racers, order);
+    triAll = nigeTri(triAll, nz, kimBuild ? "kim" : baseKey);
+    if (triAlt) triAlt = nigeTri(triAlt, nz, kimBuild ? baseKey : "kim");
+    if (nz.some((x) => x.some((y) => y))) adj.used.push("逃げ・逃げ以外の成績"); }
   // 攻め手予想のカード: 自動(表示だけ) と 自分で選ぶ攻め手(理由つきで保存できる)
   const atkAuto = attackPredict(atkTab, model, adj.Z, order, racers, state.venue, ents, bi);
   // 1マークの攻め手: 各艇の「差し・まくり・まくり差しで勝つ確率」(予想決まり手、出目の1着率にそろえたもの)、腕、条件(場ごとの偏差値)
