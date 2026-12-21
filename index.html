@@ -3227,9 +3227,13 @@ function kabeKim(pr, kb) {
 // いつもタイムが出にくい選手は少し上げ、出やすい選手は少し下げる(今日の展示を、その選手のいつもと比べて見るのと同じ)。係数は寄せ方ごとに検証期間全体で決めた値
 // 検証(2025/10〜2026/12・22,053R、前半で決めて後半で確かめるを入れ替え): 3連単の対数尤度 補正なし +0.0021・本命寄り +0.0017・中間 +0.0019・正確性重視 +0.0015・決まり手から組む +0.0016(どれも±0.0008〜0.0009、前後半ともプラス)
 const KUSE_W = { "0": [-0.1988, -0.1686, -0.1141], "1": [-0.1819, -0.1526, -0.1095], "0.5": [-0.1902, -0.1607, -0.1121], "acc": [-0.1744, -0.1445, -0.1065], "kim": [-0.187, -0.138, -0.1041] };
+// SG・G1(女子のレディースCCを除く)は専用の係数: 1着・2着への効き方が一般戦の1.5〜2倍、3着はほぼ0(前半・後半とも同じ向き)。
+// 検証(SG・G1 1,747R): 今の係数との差 +0.0011〜+0.0014(±0.0025〜0.0028、前後半ともプラス)。2026/12/21 ユーザーの仮説(SG・G1で効く)で入れた
+const KUSE_W_SG = {"0": [-0.2875, -0.2456, -0.0199], "1": [-0.2809, -0.2425, -0.0168], "0.5": [-0.2842, -0.2439, -0.0185], "acc": [-0.2778, -0.2413, -0.0147], "kim": [-0.2879, -0.2375, -0.0154]};
+const raceSG = (race, fem) => { const g = state.day?.venues?.[race?._v || state.venue]?.grade; return (g === "SG" || g === "G1") && !ladyCC(g, race?.entries, fem); };
 const kuseOf = (racers, order) => [0, 1, 2, 3, 4, 5, 6].map((c) => c ? (racers?.[order[c]]?.exq?.[0] ?? 0) : 0);
-function kuseTri(tri, kq, key) {
-  const w = KUSE_W[key === "acc" || key === "kim" ? key : String(Number(key))];
+function kuseTri(tri, kq, key, sg) {
+  const w = (sg ? KUSE_W_SG : KUSE_W)[key === "acc" || key === "kim" ? key : String(Number(key))];
   if (!w || !kq || !tri?.length) return tri;
   const out = tri.map((t) => ({ ...t, p: t.p * Math.exp(w[0] * kq[t.c[0]] + w[1] * kq[t.c[1]] + w[2] * kq[t.c[2]]) }));
   const sm = out.reduce((a, t) => a + t.p, 0);
@@ -3559,7 +3563,7 @@ async function computeDeme(race, lean) {
   if (lean !== 0 && lean !== "0") {
     const L = lean ?? leanOf();
     const kk = triK !== tri ? "kim" : L === "kim" ? "acc" : L;
-    triK = nigeTri(kuseTri(triK, kuseOf(racers, order), kk), nigeOf(racers, order), kk);
+    triK = nigeTri(kuseTri(triK, kuseOf(racers, order), kk, raceSG(race, model.female)), nigeOf(racers, order), kk);
   }
   const triB = triK.map((t) => ({ b: t.c.map((c) => order[c]), p: t.p }));
   const prob = {};  // 券種 -> {組番: 確率}
@@ -3716,8 +3720,9 @@ async function drawDemeTab(v, race, keepPos) {
   }
   // 展示のクセ(寄せ方ごとの係数)。比べる出目にも同じようにかける
   { const kq = kuseOf(racers, order), baseKey = lean === "kim" ? "acc" : lean;
-    triAll = kuseTri(triAll, kq, kimBuild ? "kim" : baseKey);
-    if (triAlt) triAlt = kuseTri(triAlt, kq, kimBuild ? baseKey : "kim");
+    const sgK = raceSG(race, model.female);
+    triAll = kuseTri(triAll, kq, kimBuild ? "kim" : baseKey, sgK);
+    if (triAlt) triAlt = kuseTri(triAlt, kq, kimBuild ? baseKey : "kim", sgK);
     if (kq.some((x) => x)) adj.used.push("展示のクセ");
     // イン逃げとそれ以外で分けたコース別成績
     const nz = nigeOf(racers, order);
