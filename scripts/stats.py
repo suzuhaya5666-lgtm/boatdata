@@ -409,6 +409,18 @@ def main():
     # まくられたときの残し率: (選手, 自コース1〜5, まくった艇がいくつ外か1〜3) -> [回数, 2・3着に残った]
     # 外がまくり・まくり差しで勝ったレース。決まり手から組む出目で、残りにくい(死にやすい)選手の2・3着を少し下げる
     nkc = collections.defaultdict(lambda: [0, 0])
+    # 進入の読み(data/model/shinnyu.json と組で使う)。全場
+    #   sin[(選手,号艇)] [回数, 枠より内のコース]・stg[選手] 内に入ったときのコース1〜6・so6[選手] 1〜5号艇で [回数, 6コース]
+    #   sds[選手] 1〜4号艇で外の艇に枠番以内へ入られたとき [回数, 枠より外に出た]
+    sin = collections.defaultdict(lambda: [0, 0])
+    stg = collections.defaultdict(lambda: [0] * 7)
+    so6 = collections.defaultdict(lambda: [0, 0])
+    sds = collections.defaultdict(lambda: [0, 0])
+    g_in = [[0, 0] for _ in range(7)]
+    g_tg = [[0] * 7 for _ in range(7)]
+    g_o6 = [0, 0]
+    g_ds = [0, 0]
+    max_regno = 0
     nkg = collections.defaultdict(lambda: [0, 0])
     prof = {}   # 選手の級別・支部・年齢など(出走表に載った一番新しい値)
     for date, code, race, ents, cat in races:
@@ -427,6 +439,27 @@ def main():
                     exq[rg][0] += -(x - mu) / sd
                     exq[rg][1] += 1
         csn = {e["course"]: e for e in ents}
+        bsn = {e.get("boat"): e for e in ents}
+        if sorted(csn) == [1, 2, 3, 4, 5, 6] and sorted(k for k in bsn if k) == [1, 2, 3, 4, 5, 6]:
+            for e in ents:
+                max_regno = max(max_regno, int(e["regno"]))
+            for b in range(1, 7):
+                e = bsn[b]
+                rg, c = e["regno"], e["course"]
+                for a in (sin[(rg, b)], g_in[b]):
+                    a[0] += 1
+                    a[1] += int(c < b)
+                if c < b:
+                    stg[rg][c] += 1
+                    g_tg[b][c] += 1
+                if b <= 5:
+                    for a in (so6[rg], g_o6):
+                        a[0] += 1
+                        a[1] += int(c == 6)
+                if b <= 4 and any(bsn[o]["course"] <= b for o in range(b + 1, 7)):
+                    for a in (sds[rg], g_ds):
+                        a[0] += 1
+                        a[1] += int(c > b)
         if sorted(csn) == [1, 2, 3, 4, 5, 6] and winner is not None and km in ("まくり", "まくり差し"):
             wc = winner["course"]
             for c in range(max(1, wc - 3), wc):
@@ -587,7 +620,9 @@ def main():
               # コースごとの [逃げのときの2着・逃げ以外の1着・逃げ以外の2着] の、分けない率との差(ロジット、20走分寄せる)
               "nige": {str(c): nige_dev(regno, c) for c in range(2, 7)},
               # まくられたときの残し率 コースごと [全体との差(ロジット、外の数ごとに20走分寄せて回数で平均), 回数, 残った割合]
-              "nokoshi": {str(c): noko_dev(regno, c) for c in range(1, 6)}}
+              "nokoshi": {str(c): noko_dev(regno, c) for c in range(1, 6)},
+              # 進入の読み [号艇1〜6ごとの [回数, 枠より内], 内に入ったときのコース1〜6, [1〜5号艇の回数, 6コース], [入られた回数, 外に出た]]
+              "shin": [[sin[(regno, b)] for b in range(1, 7)], stg[regno][1:], so6[regno], sds[regno]]}
         with open(os.path.join(DATA, "stats", "racers", f"{regno}.json"), "w", encoding="utf-8") as f:
             json.dump(rr, f, ensure_ascii=False, separators=(",", ":"))
         pf = rr["prof"] or {}
@@ -598,6 +633,8 @@ def main():
                     if k in d:
                         fd[k][c][0] += (d[k][0] - d["n"][0]) * d[k][1]
                         fd[k][c][1] += d[k][1]
+    with open(os.path.join(DATA, "stats", "shin_g.json"), "w", encoding="utf-8") as f:   # 進入の読みの全体の値
+        json.dump({"in": g_in, "tg": g_tg, "o6": g_o6, "ds": g_ds, "max_regno": max_regno}, f, separators=(",", ":"))
     with open(os.path.join(DATA, "stats", "racer_index.json"), "w", encoding="utf-8") as f:
         json.dump({"period": rperiod, "racers": sorted(rindex)}, f, ensure_ascii=False, separators=(",", ":"))
     print(f"選手検索 {len(rindex)}人")

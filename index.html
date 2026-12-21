@@ -1985,6 +1985,58 @@ function ranks(values) {
   const uniq = [...new Set(values.filter((x) => x != null && x > 0))].sort((a, b) => b - a);
   return values.map((x) => x == null || x <= 0 ? "" : x === uniq[0] ? "r1" : x === uniq[1] ? "r2" : "");
 }
+// ---------------------------------------------------------------- 進入の読み(2026/12/21)
+// 本番の進入を、枠なり・1艇だけ動く並び(25通り)・それ以外 の確率で出す(data/model/shinnyu.json、作り方は検証メモ)。
+// 材料: 前付けする側(その号艇から枠より内に入る率・入ったときのコース)、される側(外の艇に入られたとき外に出る率)、新人の大外(登録番号の新しさ・自分の過去の大外)
+// 選手ごとの回数は stats.py の racers.shin、全体の回数は data/stats/shin_g.json
+// 検証(全24場、新しい4割6.8万R): 枠なりかの当て分け AUC 0.83(場だけ 0.59)、枠なりでないレースで1番手の並びが当たる25%・上位3つに入る61%
+// 展示の進入が出たあとは、展示どおりになる確率をロジスティックで決めて混ぜる(直近2,183R: 本番の並びの対数 −0.626 → −0.518)
+function shinPredict(sm, sg, racersByBoat, regnos, venue, exhOrder) {
+  if (!sm?.moves || !sg?.in) return null;
+  const lg = (p) => { p = Math.min(Math.max(p, 1e-4), 1 - 1e-4); return Math.log(p / (1 - p)); };
+  const F = [null], TG = [null];
+  const g6 = (sg.o6[1] + 1) / (sg.o6[0] + 2), gd = (sg.ds[1] + 1) / (sg.ds[0] + 2);
+  for (let b = 1; b <= 6; b++) {
+    const sh = racersByBoat[b]?.shin || [[[0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]], [0, 0, 0, 0, 0, 0], [0, 0], [0, 0]];
+    const A = sh[0].reduce((x, y) => [x[0] + y[0], x[1] + y[1]], [0, 0]), a = sh[0][b - 1];
+    const gp = (sg.in[b][1] + 1) / (sg.in[b][0] + 2);
+    const pin = (a[1] + 10 * ((A[1] + 5 * gp) / (A[0] + 5))) / (a[0] + 10);
+    const gt = sg.tg[b].slice(1), gts = gt.reduce((x, y) => x + y, 0), ts = sh[1].reduce((x, y) => x + y, 0);
+    TG[b] = sh[1].map((v, i) => Math.log((v + 3 * (gt[i] + 0.1) / (gts + 0.6)) / (ts + 3)));
+    const p6 = (sh[2][1] + 5 * g6) / (sh[2][0] + 5), pds = (sh[3][1] + 10 * gd) / (sh[3][0] + 10);
+    const age = sg.max_regno - Number(regnos[b] || 0);
+    F[b] = [lg(pin), 0, lg(p6), age < 50 ? 1 : 0, age >= 50 && age < 100 ? 1 : 0, age >= 100 && age < 200 ? 1 : 0, Math.log1p(sh[2][0]), lg(pds)];
+  }
+  const gv = sm.g[venue] || 0, B = sm.b;
+  const ex = { 0: 1 }, why = {};
+  let other = Math.exp(sm.ao);
+  sm.moves.forEach(([b, t, o], m) => {
+    const G = [0, 0, 0, 0, 0, 0, 0, 0];
+    if (t < b) { G[0] = F[b][0]; G[1] = TG[b][t - 1]; let s = 0; for (let x = t; x < b; x++) s += F[x][7]; G[2] = s / (b - t); }
+    if (t === 6) { G[3] = F[b][2]; G[4] = F[b][3]; G[5] = F[b][4]; G[6] = F[b][5]; G[7] = (F[b][3] + F[b][4]) * F[b][6]; }
+    const u = Math.exp(sm.a[m] + gv + G.reduce((x, y, j) => x + y * B[j], 0));
+    ex[o] = (ex[o] || 0) + u;
+    if (!why[o] || why[o].u < u) why[o] = { u, b, t };
+  });
+  const tot = Object.values(ex).reduce((x, y) => x + y, 0) + other;
+  const ordOf = {};
+  const BASE = [1, 2, 3, 4, 5, 6];
+  sm.moves.forEach(([b, t, o]) => { if (!ordOf[o]) { const x = BASE.filter((q) => q !== b); x.splice(t - 1, 0, b); ordOf[o] = x; } });
+  ordOf[0] = BASE;
+  let list = Object.entries(ex).map(([o, u]) => ({ o: Number(o), order: ordOf[o], p: u / tot, why: why[o] || null }));
+  let pOther = other / tot;
+  // 展示の進入があるときは、展示どおりの確率 q を混ぜる
+  if (exhOrder) {
+    const key = exhOrder.join(""), hit = list.find((x) => x.order.join("") === key);
+    const pe = hit ? hit.p : pOther, isW = key === "123456";
+    const z = sm.q[0] + sm.q[1] * (isW ? 1 : 0) + sm.q[2] * Math.log(Math.max(pe, 1e-4)) + sm.q[3] * Math.log(Math.max(1 - pe, 1e-4));
+    const q = 1 / (1 + Math.exp(-z)), rest = 1 - pe;
+    list = list.map((x) => ({ ...x, p: hit && x === hit ? q : rest > 0 ? x.p / rest * (1 - q) : 0 }));
+    if (!hit) { pOther = 0; list.push({ o: -1, order: exhOrder, p: q, why: null }); } else pOther = rest > 0 ? pOther / rest * (1 - q) : 0;
+  }
+  list.sort((x, y) => y.p - x.p);
+  return { list, pOther };
+}
 // ---------------------------------------------------------------- 前付け(直近1年・全場、data/stats/maetsuke.json)
 // 前付け = 2〜4枠は枠より内のコース、5・6枠は2つ以上内のコースに入った。
 // 5→4・6→5 は内の艇がダッシュに出た(外に出た)場合も多いので数えない
@@ -4025,6 +4077,31 @@ async function drawDemeTab(v, race, keepPos) {
   const slots = [1, 2, 3, 4, 5, 6].map((c) =>
     `<button class="slot ${state.pick === c ? "on" : ""}" data-slot="${c}"><small>${c}コース</small>${bb(boatOf(c))}</button>`).join("");
 
+  // 本番の進入の読み(候補の並びと確率)。候補を押すとその進入で計算する
+  const shinBox = await (async () => {
+    const [sm, sg] = await Promise.all([cached("data/model/shinnyu.json").catch(() => null), cached("data/stats/shin_g.json").catch(() => null)]);
+    const exh = bi?.start?.length === 6 ? base.slice(1) : null;
+    const reg = Object.fromEntries(race.entries.map((e) => [e.boat, e.regno]));
+    const sp = shinPredict(sm, sg, racers, reg, state.venue, exh);
+    if (!sp) return "";
+    const nm = Object.fromEntries(race.entries.map((e) => [e.boat, e.name || ""]));
+    const baseK = base.slice(1).join(""), pBase = sp.list.find((x) => x.order.join("") === baseK)?.p ?? 0;
+    const whyT = (x) => {
+      if (!x.why) return "";
+      const { b, t } = x.why;
+      if (t === 6 && b <= 5) { const age = sg.max_regno - Number(reg[b] || 0); return `${b}号艇 ${esc(nm[b])}が大外${age < 100 ? "（新人）" : ""}`; }
+      return t < b ? `${b}号艇 ${esc(nm[b])}が${t}コースへ` : `${b}号艇 ${esc(nm[b])}が${t}コースへ`;
+    };
+    const cand = sp.list.filter((x) => x.p >= 0.02).slice(0, 4);
+    const lvl = pBase < 0.7 ? "now" : pBase < 0.85 ? "soon" : "";
+    return `<div class="meta" style="margin-top:8px"><span>本番の進入の読み</span><span class="dl ${lvl}">${exh ? "展示どおり" : "枠なり"} <b>${Math.round(pBase * 100)}%</b></span></div>
+      <div class="pills">${cand.map((x) => {
+        const on = order.slice(1).join("") === x.order.join("");
+        return `<button class="pill2 ${on ? "on" : ""}" data-shin="${x.order.join("")}">${x.order.join("")} ${Math.round(x.p * 100)}%${x.order.join("") !== baseK && x.why ? `<br><small>${whyT(x)}</small>` : ""}</button>`;
+      }).join("")}</div>
+      <div class="note">選手ごとの前付けのしかた・前付けされたときの対応（抵抗してスローに残るか、譲ってダッシュに出るか）・新人の大外から出した、本番の進入の候補です（全24場の過去データ）。${exh ? "スタート展示の進入も合わせています。" : "展示前なので出走表だけから出しています。"}押すとその進入で計算します。</div>`;
+  })();
+  if (state.dtab !== "deme") return;
   $("view-race").innerHTML = `
     ${areCard({ "3連単": Object.fromEntries((triBase || triAll).map((t) => [t.c.join("-"), t.p])) }, state.venue, v.name, race, bi?.weather)}
     ${nigeCard}
@@ -4033,6 +4110,7 @@ async function drawDemeTab(v, race, keepPos) {
       <div class="slots">${slots}</div>
       <div class="note">${custom ? "手で入れ替えた進入で計算しています。" : `${baseLabel}で計算しています。`}
         入れ替えたい2つの枠を順にタップすると入れ替わります。</div>
+      ${shinBox}
       ${maeNote(race, order)}
       ${custom ? '<button class="pill2" id="resetOrder" style="margin-top:8px">' + (bi?.start?.length === 6 ? "展示進入" : "枠なり") + "に戻す</button>" : ""}
     </div>
@@ -4331,6 +4409,12 @@ async function drawDemeTab(v, race, keepPos) {
   };
   if (sva) sva.onclick = () => { const m0 = atkOf(); atkLocalSet(key, m0); atkSend(m0); };
   if (cna) cna.onclick = () => atkSend(null);
+  $("view-race").querySelectorAll("[data-shin]").forEach((b) => b.onclick = () => {
+    const o = [0, ...b.dataset.shin.split("").map(Number)];
+    if (o.join() === base.join()) delete state.orders[key]; else state.orders[key] = o;
+    state.pick = null;
+    drawDemeTab(v, race, true);
+  });
   const rb = $("resetOrder");
   if (rb) rb.onclick = () => { delete state.orders[key]; state.pick = null; drawDemeTab(v, race, true); };
 }
