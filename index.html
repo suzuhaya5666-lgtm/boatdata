@@ -3342,7 +3342,13 @@ function atkTurnKim(pred, atk) {
 // 検証(2025/10〜2026/12・22,053R): 3連単の対数尤度 正確性重視 −3.6391 → −3.6363。逃げ以外で決着したレースで +0.036、逃げで決着したレースで −0.022
 // → 攻めの展開に強いので、自分で攻め手(スタート・1マーク)を選んだときだけ使う
 const kimBuildOn = (atkOn, atkT, slitOn) => !slitOn && (atkOn || atkTurnOk(atkT));
-function kimBuildTri(tri, triRaw, kimP, kt) {
+// まくられたときの残し率(scripts/stats.py の racers.nokoshi、コース1〜5): [全体との差(ロジット), 回数, 残った割合]。
+// 死にやすい選手(差 −0.2 以下、だいたい下位1割)は、外のまくり系の展開で2・3着を少し下げる(×0.86)。決まり手から組む出目だけ
+// 検証(2025/10〜・外がまくり系で勝ったレースの内の艇 約1.3万艇): 死にやすい1割は残った 実際26.4%・予想31.2%(前半−3.9・後半−5.5pt)。ほかの段はほぼ予想どおり。
+// 3連単の対数尤度は決まり手から組む形で +0.0002±0.0003(前後半ともプラス、小さい)、正確性重視などでは0なので入れない
+const NOKO_CUT = -0.2, NOKO_G = -0.15;
+const nokoOf = (racers, order) => [0, 1, 2, 3, 4, 5, 6].map((c) => (c >= 1 && c <= 5 ? racers?.[order[c]]?.nokoshi?.[c] : null) || null);
+function kimBuildTri(tri, triRaw, kimP, kt, nk) {
   if (!kt?.r || !kimP || !tri?.length || !triRaw?.length) return tri;
   const head = [0, 0, 0, 0, 0, 0, 0];
   tri.forEach((t) => { head[t.c[0]] += t.p; });
@@ -3359,7 +3365,12 @@ function kimBuildTri(tri, triRaw, kimP, kt) {
       if (!R || !(w > 0)) continue;
       const v = {};
       let z = 0;
-      for (const k in b) { v[k] = b[k] / bs * (R[k] ?? 1); z += v[k]; }
+      const mk = i >= 2 && (t === "まくり" || t === "まくり差し");
+      for (const k in b) {
+        let f = 1;
+        if (mk && nk) k.split("-").map(Number).forEach((x) => { if (x < i && i - x <= 3 && nk[x] && nk[x][1] > 0 && nk[x][0] <= NOKO_CUT) f *= Math.exp(NOKO_G); });
+        v[k] = b[k] / bs * (R[k] ?? 1) * f; z += v[k];
+      }
       if (z > 0) for (const k in v) mix[k] = (mix[k] || 0) + w * v[k] / z;
     }
     let ms = Object.values(mix).reduce((x, y) => x + y, 0);
@@ -3543,7 +3554,7 @@ async function computeDeme(race, lean) {
   if (lean !== 0 && lean !== "0" && ((lean ?? leanOf()) === "kim" || kimBuildOn(atkOn, atkT, slitH?.on))) {
     const [kt, km] = await Promise.all([cached("data/model/kim_tri.json").catch(() => null), cached("data/model/kimarite.json").catch(() => null)]);
     const pr = kt && km ? kabeKim(kimPredict(km, model, adj.Z, order, racers, ents[order[3]]?.class), kabeOf(racers, order)) : null;
-    if (pr) triK = kimBuildTri(tri, demeTri(eyeQ(adj.q, model, order, hu ? state.eyes?.[hk] : null), model, "0"), kimAlign(atkTurnKim(atkKimAdj(pr, atkTab, atkH), atkT), tri), kt);
+    if (pr) triK = kimBuildTri(tri, demeTri(eyeQ(adj.q, model, order, hu ? state.eyes?.[hk] : null), model, "0"), kimAlign(atkTurnKim(atkKimAdj(pr, atkTab, atkH), atkT), tri), kt, nokoOf(racers, order));
   }
   if (lean !== 0 && lean !== "0") {
     const L = lean ?? leanOf();
@@ -3697,10 +3708,10 @@ async function drawDemeTab(v, race, keepPos) {
   if (kimBuild) {
     triAlt = triAll;
     altLabel = `今まで（${LEANS.find((x) => x[0] === (lean === "kim" ? "acc" : lean))?.[1] || ""}）`;
-    triAll = kimBuildTri(triAll, kimBase, kimPredH, kimBuild);
+    triAll = kimBuildTri(triAll, kimBase, kimPredH, kimBuild, nokoOf(racers, order));
     adj.used.push("決まり手から組む");
   } else if (kimBase) {
-    triAlt = kimBuildTri(triAll, kimBase, kimPredH, kimTriTab);
+    triAlt = kimBuildTri(triAll, kimBase, kimPredH, kimTriTab, nokoOf(racers, order));
     altLabel = "決まり手から組む";
   }
   // 展示のクセ(寄せ方ごとの係数)。比べる出目にも同じようにかける
@@ -3762,6 +3773,14 @@ async function drawDemeTab(v, race, keepPos) {
     const tRank = (tr || []).map((r) => r.p).sort((x, y) => y - x);
     const tCls = (r) => r.p === tRank[0] ? "r1" : r.p === tRank[1] ? "r2" : "";
     const turnTbl = tr ? `<div class="tbl"><table class="cmp"><thead><tr><th>艇</th><th>攻めて勝つ</th><th>うちまくり系</th><th>腕</th><th>内の壁（まくられやすさ）</th><th>モーター偏差値</th><th>展示偏差値（内との差）</th><th>平均ST（内との差）</th><th>攻め力（過去の成功）</th></tr></thead><tbody>${tr.map((r) => `<tr><td class="${tCls(r)}">${r.k} ${bb(order[r.k])}</td><td class="${tCls(r)}">${pc(r.p)}</td><td>${pc(r.pm)}</td><td>${r.arm ? `${(r.arm[0] * 100).toFixed(1)}%（×${r.armX.toFixed(1)}）` : "−"}</td><td>${kabeH[r.k] ? `${kabeH[r.k].z >= 1.28 ? "<b>" : ""}${(kabeH[r.k].rate * 100).toFixed(1)}%（×${(kabeH[r.k].rate / kabeH[r.k].g).toFixed(1)}）${kabeH[r.k].z >= 1.28 ? "</b>" : ""}` : "−"}</td><td>${r.mo != null ? r.mo.toFixed(0) : "−"}</td><td>${r.ex != null ? `${r.ex.toFixed(0)}（${sgn(r.exD)}）` : "−"}</td><td>${sgn(r.stD)}</td><td>${r.lv != null ? `${r.lv >= 6 ? "<b>" : ""}${"■".repeat(r.lv)}${"□".repeat(8 - r.lv)} ${r.lv}${r.lv >= 6 ? "</b>" : ""}${r.lvRate != null ? `（${pc(r.lvRate)}）` : ""}` : "−"}</td></tr>`).join("")}</tbody></table></div>
+      ${(() => {
+        const nk = nokoOf(racers, order), it = [1, 2, 3, 4, 5].filter((c) => nk[c] && nk[c][1] >= 10);
+        if (!it.length) return "";
+        return `<div class="note keep">まくられたときの残り（外にまくり・まくり差しで勝たれたレースで2・3着に残った割合）: ${it.map((c) => {
+          const x = nk[c], lab = x[0] <= NOKO_CUT ? "<b>死にやすい</b>" : x[0] >= 0.2 ? "<b>残りやすい</b>" : "";
+          return `${c}コース ${Math.round(x[2] * 100)}%（${x[1]}回）${lab}`;
+        }).join("・")}。死にやすい選手は、決まり手から組む出目で外のまくり系の展開の2・3着を少し下げています。</div>`;
+      })()}
       <div class="note">1コースの勝率偏差値 ${w1 != null ? w1.toFixed(0) : "−"}${w1 != null ? (w1 >= 55 ? "（強い: 外の攻めは決まりにくい）" : w1 <= 45 ? "（弱い: 外の攻めが決まりやすい）" : "") : ""}。${(() => { const g = state.day?.venues?.[state.venue]?.grade; const gn = typeof g === "string" ? g : g?.grade; return gn === "SG" || gn === "G1" ? "SG・G1は攻めが決まる割合が一般戦の半分ほど。" : ""; })()}${ATK_VENUE_HINT[state.venue] ? `この場は${ATK_VENUE_HINT[state.venue]}。` : ""}</div>` : "";
     const m0 = atkM || { on: false, type: "start", a: null, w: 0.5, why: [] };
     const type = m0.type || "start", on = !!m0.on && m0.a != null, w = m0.w ?? 0.5, why = m0.why || [];

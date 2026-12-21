@@ -406,6 +406,10 @@ def main():
     nco = collections.defaultdict(lambda: [0, 0, 0, 0])
     ngn = {c: [0, 0, 0] for c in range(2, 7)}
     ngo = {c: [0, 0, 0, 0] for c in range(2, 7)}
+    # まくられたときの残し率: (選手, 自コース1〜5, まくった艇がいくつ外か1〜3) -> [回数, 2・3着に残った]
+    # 外がまくり・まくり差しで勝ったレース。決まり手から組む出目で、残りにくい(死にやすい)選手の2・3着を少し下げる
+    nkc = collections.defaultdict(lambda: [0, 0])
+    nkg = collections.defaultdict(lambda: [0, 0])
     prof = {}   # 選手の級別・支部・年齢など(出走表に載った一番新しい値)
     for date, code, race, ents, cat in races:
         km = race.get("kimarite")
@@ -423,6 +427,15 @@ def main():
                     exq[rg][0] += -(x - mu) / sd
                     exq[rg][1] += 1
         csn = {e["course"]: e for e in ents}
+        if sorted(csn) == [1, 2, 3, 4, 5, 6] and winner is not None and km in ("まくり", "まくり差し"):
+            wc = winner["course"]
+            for c in range(max(1, wc - 3), wc):
+                kept = int(csn[c].get("place") in (2, 3))
+                a, g = nkc[(csn[c]["regno"], c, wc - c)], nkg[(c, wc - c)]
+                a[0] += 1
+                a[1] += kept
+                g[0] += 1
+                g[1] += kept
         if sorted(csn) == [1, 2, 3, 4, 5, 6] and winner is not None:
             nige = winner is csn[1] and km == "逃げ"
             for c in range(2, 7):
@@ -503,6 +516,18 @@ def main():
         pa2 = (a[1] + b[2] + 20 * (gn[1] + go[2]) / gall) / (n_all + 20)
         return [round(lg(pn2) - lg(pa2), 4), round(lg(po1) - lg(pa1), 4), round(lg(po2) - lg(pa2), 4)]
 
+    def noko_dev(regno, c):
+        num = den = kept = 0
+        for d in (1, 2, 3):
+            a, g = nkc[(regno, c, d)], nkg[(c, d)]
+            if not a[0] or not g[0]:
+                continue
+            gp = (g[1] + 1) / (g[0] + 2)
+            num += a[0] * (lg((a[1] + 20 * gp) / (a[0] + 20)) - lg(gp))
+            den += a[0]
+            kept += a[1]
+        return [round(num / den, 4) if den else 0, den, round(kept / den, 4) if den else None]
+
     kabe_g = {c: sum(a[1] for a in kabe[c].values()) / max(sum(a[0] for a in kabe[c].values()), 1) for c in (2, 3)}
 
     def shrink(cnt, g):
@@ -560,7 +585,9 @@ def main():
               # 展示のクセ [いつもの展示の速さ(10走分0へ寄せる、+なら速い), 回数]
               "exq": [round(exq[regno][0] / (exq[regno][1] + 10), 4), exq[regno][1]],
               # コースごとの [逃げのときの2着・逃げ以外の1着・逃げ以外の2着] の、分けない率との差(ロジット、20走分寄せる)
-              "nige": {str(c): nige_dev(regno, c) for c in range(2, 7)}}
+              "nige": {str(c): nige_dev(regno, c) for c in range(2, 7)},
+              # まくられたときの残し率 コースごと [全体との差(ロジット、外の数ごとに20走分寄せて回数で平均), 回数, 残った割合]
+              "nokoshi": {str(c): noko_dev(regno, c) for c in range(1, 6)}}
         with open(os.path.join(DATA, "stats", "racers", f"{regno}.json"), "w", encoding="utf-8") as f:
             json.dump(rr, f, ensure_ascii=False, separators=(",", ":"))
         pf = rr["prof"] or {}
