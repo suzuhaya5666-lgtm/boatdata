@@ -4,6 +4,14 @@ name: pages
 on:
   push:
     branches: [main]
+    # データだけのコミット(直前情報・オッズなど、1日数百回)では動かさない(2026/12/22、公開の回数を減らす)。
+    # 結果は collect のあとと before.py の redeploy(20分に1回まで)で公開し直す
+    paths:
+      - "index.html"
+      - "scripts/**"
+      - "data/model/**"
+      - "data/notes/**"
+      - ".github/workflows/pages.yml"
   workflow_run:
     workflows: [collect]
     types: [completed]
@@ -44,9 +52,14 @@ jobs:
           cp index.html _site/
           cp data/index.json _site/data/
           cp -r data/races data/stats data/model data/notes _site/data/
-          [ -d data/before ] && cp -r data/before _site/data/ || true
+          # 直前情報とオッズは画面がリポジトリから直接読む(getBefore・getOdds)。公開するサイトは1GBまでなので、
+          # 直前情報は直近3日分だけ、オッズは載せない(2026/12/22。オッズだけで約290MBあり、毎日増えていた)
+          if [ -d data/before ]; then
+            mkdir -p _site/data/before
+            for d in $(ls data/before | sort | tail -3); do cp -r "data/before/$d" _site/data/before/; done
+          fi
           [ -d data/gp ] && cp -r data/gp _site/data/ || true
-          [ -d data/odds ] && cp -r data/odds _site/data/ || true
+          du -sh _site
 
       - uses: actions/upload-pages-artifact@v3
         with:

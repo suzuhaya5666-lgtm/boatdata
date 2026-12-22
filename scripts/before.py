@@ -23,6 +23,7 @@ BEFORE_MIN, AFTER_MIN = 45, 20
 ODDS_BEFORE_MIN = 20
 # 締切直前は細かく: 締切 NEAR_MIN 分前〜締切1分後のレースは NEAR_SEC 秒ごとに取り直して、展示後の予想(期待値の買い目)も作り直す
 NEAR_MIN, NEAR_SEC = 6, 30
+PUSH_GAP = 60   # 締切直前オッズなどのコミットの間隔(秒)
 
 
 def fetch_live_odds(day, now, before_min=ODDS_BEFORE_MIN, after_min=2):
@@ -474,8 +475,18 @@ def push():
     print("保存に失敗(次の回でまとめて保存します)")
 
 
-def redeploy():
+_last_deploy = [0.0]
+_pending_deploy = [False]
+REDEPLOY_GAP = 20 * 60   # 公開し直しは20分に1回まで(2026/12/22。結果ごとに1日70回以上動いていた。速報の結果は画面がリポジトリから直接読む)
+
+
+def redeploy(force=False):
     """公開(pages)を動かす。失敗しても取得は続ける(夜の結果取得のあとにも公開し直される)。"""
+    if not force and time.time() - _last_deploy[0] < REDEPLOY_GAP:
+        _pending_deploy[0] = True
+        return
+    _last_deploy[0] = time.time()
+    _pending_deploy[0] = False
     repo = os.environ.get("GITHUB_REPOSITORY")
     if not repo or not os.environ.get("GH_TOKEN"):
         return
@@ -516,6 +527,7 @@ def main():
             break
         # 次の5分ごとの取得までは、NEAR_SEC 秒ごとに締切直前のオッズ(と展示後の予想)、1分ごとに結果の速報を見る
         tick = 0
+        pend_push, last_push = False, time.time()
         while time.time() - t_cycle < 300 - NEAR_SEC:
             t_tick = time.time()
             changed = False
@@ -529,11 +541,20 @@ def main():
                 except Exception as e:
                     print(f"結果(速報)失敗 {e}")
             if changed:
+                pend_push = True
+            # コミットは60秒に1回まで(2026/12/22。30秒ごとに保存していて1日400回を超えていた)
+            if pend_push and time.time() - last_push >= PUSH_GAP:
                 push()
+                pend_push, last_push = False, time.time()
+            if _pending_deploy[0] and time.time() - _last_deploy[0] >= REDEPLOY_GAP:
+                redeploy()
             tick += 1
             time.sleep(max(1, NEAR_SEC - (time.time() - t_tick)))
+        if pend_push:
+            push()
         time.sleep(max(5, 300 - (time.time() - t_cycle)))
-
+    if _pending_deploy[0]:
+        redeploy(force=True)   # 終わるときに、まだ公開していない結果があれば公開し直す
 
 
 if __name__ == "__main__":

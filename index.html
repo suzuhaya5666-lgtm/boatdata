@@ -1969,6 +1969,12 @@ async function withSeries(bi, hd, venue) {
   return { ...(bi || {}), series: sr, seriesModel: sm?.[venue] };
 }
 const cache = {};
+// サイトに載せていないデータ(data/pay_all など)はリポジトリから直接読む。この画面を開いている間は覚えておく
+const rawCache = {};
+function rawCached(path) {
+  if (!(path in rawCache)) rawCache[path] = fetch(RAW + path).then((r) => r.ok ? r.json() : null).catch(() => null);
+  return rawCache[path];
+}
 async function cached(path) {
   if (!(path in cache)) {
     cache[path] = getJSON(path).catch(() => null);
@@ -4641,7 +4647,7 @@ async function userRaces() {
     let po = hasPay(race?.payouts) ? race.payouts : null;
     if (!po && e.date >= recent && day?.venues?.[e.code]) { const r = await liveRes(e.date, e.code, e.no); if (hasPay(r?.payouts)) po = r.payouts; }
     // このサイトで出していない場: 全場の払戻(data/pay_all、毎晩の結果の取得で作る)
-    if (!po) { const pa = await cached(`data/pay_all/${e.date.slice(0, 4)}/${e.date.replace(/-/g, "")}.json`).catch(() => null); const x = pa?.[e.code]?.[String(e.no)]; if (hasPay(x)) po = x; }
+    if (!po) { const pa = await rawCached(`data/pay_all/${e.date.slice(0, 4)}/${e.date.replace(/-/g, "")}.json`); const x = pa?.[e.code]?.[String(e.no)]; if (hasPay(x)) po = x; }
     const items = e.list.map((m) => ({ ...m, pay: po ? memoPay(po, m) : null }));
     const sum = (f) => items.filter(f).reduce((a, m) => [a[0] + (m.amt || 0), a[1] + (m.pay || 0)], [0, 0]);
     const [inv, ret] = sum(() => true), [invB, retB] = sum((m) => m.bought);
