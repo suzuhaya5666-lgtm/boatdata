@@ -320,6 +320,12 @@
   table.buff .bnum { all: unset; cursor: pointer; display: block; min-width: 30px; padding: 4px 0; }
   .warn2t { background: #fff4e6; border: 1px solid #ffc078; font-size: 13px; line-height: 1.6; }
   .warn2t > div + div { margin-top: 4px; }
+  .dgbtns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0; } .dgbtns .pill2 { min-height: 44px; }
+  .dgsum { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; margin: 8px 0; } .dgsum small { display: block; color: var(--sub); } .dgsum b { font-size: 20px; }
+  .dgsec { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; } .dgsec h3 { font-size: 14px; margin: 0; } .dgsub { color: var(--sub); font-size: 12px; margin: 2px 0 6px; }
+  .dgrow { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; font-size: 13px; } .dgrow > span:last-child { text-align: right; } .dgrow .pill2 { margin-left: 4px; }
+  .maskq { width: 100%; box-sizing: border-box; font-size: 16px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; margin: 8px 0; } .maskgo { width: 100%; min-height: 44px; }
+  .masktx { width: 100%; box-sizing: border-box; height: 180px; font-size: 16px; margin-top: 8px; }
   .plus { color: #2b8a3e; font-weight: 700; } .minus { color: #e03131; font-weight: 700; }
   table.st34 td.c4, table.st34 th.c4 { background: #f3f8ff; }
   table.st34 td { text-align: center; }
@@ -1731,6 +1737,157 @@ function bindOdds(v, race, od) {
   const fab = $("memofab"); if (fab) fab.onclick = () => openMemo(v, race, od);
 }
 
+// ---- 買い目の診断(自動)と、Claude への相談用の文章 ----
+// 券種 t の組番 k が、3連単の結果 c([1着,2着,3着])で当たるか
+function betHit(t, k, c) {
+  const b = k.split(/[-=]/).map(Number);
+  if (t === "3t") return b.every((x, i) => x === c[i]);
+  if (t === "2t") return b[0] === c[0] && b[1] === c[1];
+  if (t === "3f") return b.every((x) => c.includes(x));
+  if (t === "2f") return b.every((x) => x === c[0] || x === c[1]);
+  if (t === "k") return b.every((x) => c.includes(x));
+  if (t === "1t") return b[0] === c[0];
+  return b[0] === c[0] || b[0] === c[1];   // 複勝は2着以内
+}
+// 買い目 list を、出目確率 prob とオッズ od で診断する。金額が0円の目は買わないものとして扱う
+function memoDiag(list, od, prob) {
+  const tri = Object.entries(prob?.["3連単"] || {}).map(([k, p]) => ({ c: k.split("-").map(Number), p }));
+  if (!tri.length) return null;
+  const odd = (t, k) => { const o = olo(od?.[t]?.[k]); return o > 0 ? o : null; };
+  const pr = (t, k) => prob?.[DEME_KEY[t]]?.[demeKey(t, k)] ?? null;
+  const mkt = {};   // 券種ごとの 1/オッズ の合計(オッズから見た確率を100%にそろえる)
+  const ratio = (t, k) => {   // 出目確率 ÷ オッズから見た確率。人気順の「過剰人気・過小人気」と同じ
+    const p = pr(t, k), o = odd(t, k);
+    if (p == null || !o) return null;
+    mkt[t] ??= Object.values(od[t]).reduce((a, x) => a + (olo(x) > 0 ? 1 / olo(x) : 0), 0);
+    return p / ((1 / o) / mkt[t]);
+  };
+  const info = (t, k) => { const p = pr(t, k), o = odd(t, k); return { t, k, p, o, ev: p != null && o ? p * o : null, r: ratio(t, k) }; };
+  const buy = list.filter((m) => m.amt > 0).map((m) => ({ ...info(m.t, m.k), amt: m.amt }));
+  if (!buy.length) return { n: 0 };
+  const total = buy.reduce((a, m) => a + m.amt, 0), noOdds = buy.filter((m) => !m.o);
+  // 着順120通りごとに払戻を足して、的中率・当たっても合計を下回る(トリガミ)率を出す(2連単と3連単の同時的中なども正しく数える)
+  let hit = 0, tori = 0;
+  buy.forEach((m) => { m.best = 0; });
+  tri.forEach(({ c, p }) => {
+    const h = buy.filter((m) => betHit(m.t, m.k, c));
+    if (!h.length) return;
+    hit += p;
+    if (noOdds.length) return;
+    const pay = h.reduce((a, m) => a + m.o * m.amt, 0);
+    if (pay < total - 0.5) tori += p;
+    h.forEach((m) => { m.best = Math.max(m.best, pay); });
+  });
+  const toriL = noOdds.length ? [] : buy.filter((m) => m.best < total - 0.5).sort((a, b) => a.best - b.best);
+  const over = buy.filter((m) => m.r != null && m.r < 0.8).sort((a, b) => a.r - b.r);
+  // 抜けている目: 3連単は「2着・3着の入れ替え」と「同じ1着・2着の3着違い」、2連単は裏。
+  // 今の買い目(同じ券種。買われすぎの目は除く)で一番低い確率以上で、オッズの割に来るもの(比が1以上)だけ
+  const has = new Set(list.map((m) => `${m.t}|${m.k}`)), cand = new Map();
+  const put = (t, k, why) => { if (!has.has(`${t}|${k}`) && !cand.has(`${t}|${k}`)) cand.set(`${t}|${k}`, { ...info(t, k), why }); };
+  buy.forEach((m) => {
+    const b = m.k.split("-");
+    if (m.t === "3t") put("3t", `${b[0]}-${b[2]}-${b[1]}`, "2着・3着の入れ替え");
+    if (m.t === "2t") put("2t", `${b[1]}-${b[0]}`, "1着・2着の入れ替え");
+  });
+  buy.filter((m) => m.t === "3t").forEach((m) => {
+    const [a, b] = m.k.split("-");
+    for (let c = 1; c <= 6; c++) if (String(c) !== a && String(c) !== b) put("3t", `${a}-${b}-${c}`, `${a}-${b} の3着違い`);
+  });
+  const minP = {};
+  buy.forEach((m) => { if (m.p != null && !(m.r < 0.8)) minP[m.t] = Math.min(minP[m.t] ?? 1, m.p); });
+  const miss = [...cand.values()].filter((x) => x.ev != null && x.r >= 1 && x.p >= (minP[x.t] ?? 1)).sort((a, b) => b.ev - a.ev).slice(0, 5);
+  // 切った艇: どの買い目にも入っていない艇が、買っている券種の着順までに来る確率
+  const used = new Set(buy.flatMap((m) => m.k.split(/[-=]/).map(Number)));
+  const depth = Math.max(...buy.map((m) => ({ "3t": 3, "3f": 3, k: 3, "2t": 2, "2f": 2, "1f": 2, "1t": 1 })[m.t]));
+  const cut = [1, 2, 3, 4, 5, 6].filter((b) => !used.has(b))
+    .map((b) => ({ b, p: tri.reduce((a, x) => a + (x.c.slice(0, depth).includes(b) ? x.p : 0), 0) })).sort((a, b) => b.p - a.p);
+  return { n: buy.length, total, buy, hit, tori: noOdds.length ? null : tori, toriL, over, miss, cut, depth, noOdds,
+    ev: buy.every((m) => m.ev != null) ? buy.reduce((a, m) => a + m.ev * m.amt, 0) / total : null };
+}
+const pctS = (p) => p == null ? "-" : `${(p * 100).toFixed(1)}%`;
+function memoDiagHtml(d, exh) {
+  if (!d) return '<div class="card"><h2>買い目の診断</h2><div class="cnt">出目確率がまだ出せないレースなので、診断できません。</div></div>';
+  if (!d.n) return '<div class="card"><h2>買い目の診断</h2><div class="cnt">購入金額が入っている買い目がありません。</div></div>';
+  const bb = (b) => `<span class="mini k${b}">${b}</span>`;
+  const nm = (m) => `${m.k.split(/[-=]/).map(Number).map(bb).join(ORDERED[m.t] ? "-" : "=")} <small class="cnt">${ONAME[m.t]}</small>`;
+  const nums = (m) => `<small>${pctS(m.p)}・${m.o ? m.o.toFixed(1) + "倍" : "-"}・期待値 ${m.ev != null ? m.ev.toFixed(2) : "-"}</small>`;
+  const sec = (t, sub, rows) => `<div class="dgsec"><h3>${t}</h3><div class="dgsub">${sub}</div>${rows}</div>`;
+  const row = (l, r) => `<div class="dgrow"><span>${l}</span><span>${r}</span></div>`;
+  const out = [];
+  if (d.over.length) out.push(sec(`削る候補（${d.over.length}点）`, "オッズの割に来ない、買われすぎの目。",
+    d.over.map((m) => row(nm(m), `${nums(m)} <button class="pill2" data-dgdel="${m.t}|${m.k}">外す</button>`)).join("")));
+  if (d.toriL.length) out.push(sec(`当たっても損する目（${d.toriL.length}点）`, `当たっても、払戻が購入金額の合計 ${d.total.toLocaleString()}円 に届かない目。「払戻が揃う配分」に変えるか、点数を減らすと直ります。`,
+    d.toriL.map((m) => row(nm(m), `<small>払戻 ${Math.floor(m.best).toLocaleString()}円</small> <span class="minus">-${Math.ceil(d.total - m.best).toLocaleString()}円</span>`)).join("")));
+  if (d.miss.length) out.push(sec("抜けている目", "今の買い目と似た形で、確率が買っている目より低くなく、オッズの割にも来る目。",
+    d.miss.map((m) => row(`${nm(m)}<br><small class="cnt">${m.why}</small>`, `${nums(m)} <button class="pill2" data-dgadd="${m.t}|${m.k}">追加</button>`)).join("")));
+  if (d.cut.length) out.push(sec("切っている艇", `どの買い目にも入っていない艇が${d.depth === 1 ? "1着になる" : `${d.depth}着以内に来る`}確率。`,
+    d.cut.map((x) => row(bb(x.b), `<b>${pctS(x.p)}</b>`)).join("")));
+  return `<div class="card dg"><h2>買い目の診断</h2>
+    <div class="dgsum"><div><small>的中率</small><b>${pctS(d.hit)}</b></div><div><small>当たっても損</small><b>${pctS(d.tori)}</b></div>
+      <div><small>期待値</small><b class="${d.ev == null ? "" : d.ev >= 1 ? "plus" : "minus"}">${d.ev != null ? d.ev.toFixed(2) : "-"}</b></div></div>
+    ${d.noOdds.length ? `<div class="note keep">オッズがない目が ${d.noOdds.length}点 あるため、損する目と期待値は出していません。</div>` : ""}
+    ${out.join("") || '<div class="note keep">削る候補・当たっても損する目・抜けている目は見つかりませんでした。</div>'}
+    <div class="note keep">${exh ? "展示後" : "展示前"}の出目確率（${esc(LEANS.find((x) => x[0] === leanOf())[1])}）での計算。確率がずれていれば、この診断もずれます。的中率は、2連単と3連単のように同時に当たる目を重ねて数えないので、上の「的中確率」より低くなることがあります。</div></div>`;
+}
+// 相談用の文章に使うデータ(直前情報・選手の成績)。コピーはボタンを押した瞬間でないと動かないので、メモを開いたときに読んでおく
+async function memoCtxLoad(v, race) {
+  const key = memoKey(), venue = state.venue, hd = state.date.replace(/-/g, "");
+  const [bi, ...files] = await Promise.all([getBefore(hd, venue, race.no).catch(() => null),
+    ...race.entries.map((e) => cached(`data/stats/racers/${e.regno}.json`).catch(() => null))]);
+  return { key, bi, racers: Object.fromEntries(race.entries.map((e, i) => [e.boat, files[i]])) };
+}
+function memoAskText(v, race, od, dm, ctx, list, q) {
+  const L = [], bi = ctx?.bi, d = memoDiag(list, od, dm?.prob);
+  const f = (x, n = 2) => x == null || x === "" ? "-" : typeof x === "number" ? x.toFixed(n) : String(x);
+  const order = state.orders?.[`${state.date}_${state.venue}_${race.no}`] || (bi?.start?.length === 6 ? [0, ...bi.start.map((s) => s.boat)] : [0, 1, 2, 3, 4, 5, 6]);
+  L.push("ボートレースの買い目について相談です。下のデータをもとに、正直に意見をください。", "");
+  L.push("【聞きたいこと】", (q || "").trim() || "この買い目で削った方がいい目、足した方がいい目、切った艇の危なさを見てほしい。", "");
+  L.push(`【レース】${state.date} ${v.name} ${race.no}R ${race.name || ""}（${v.grade || "一般"}${v.title ? "・" + v.title : ""}） 締切 ${race.deadline || "-"}`);
+  const w = bi?.weather;
+  if (w) L.push(`天候 ${w.sky || "-"}・風速 ${f(w.wind, 0)}m・波高 ${f(w.wave, 0)}cm`);
+  L.push(`進入 ${order.slice(1).join("")}（${state.orders?.[`${state.date}_${state.venue}_${race.no}`] ? "自分で入れ替え" : bi?.start?.length === 6 ? "展示進入" : "枠なりの想定・展示前"}）`, "");
+  const g = v.grade || "", gk = /SG|G1/.test(g) ? "sgg1" : /G2|G3/.test(g) ? "g2g3" : "ippan", gl = { sgg1: "SG・G1", g2g3: "G2・G3", ippan: "一般戦" }[gk];
+  L.push(`【出走表】コース別の成績は直近1年の${gl}（1着率/2着率/3着率）`);
+  race.entries.forEach((e) => {
+    const c = order.indexOf(e.boat), r = ctx?.racers?.[e.boat], bc = r?.bycourse?.[`1y_${gk}`]?.[c], ex = bi?.entries?.[e.boat], og = bi?.org?.[e.boat], st = bi?.start?.find((s) => s.boat === e.boat);
+    const a = [`${e.boat}号艇 ${e.name}（${e.class}${r?.fst?.f ? `・F${r.fst.f}` : ""}） 全国勝率${f(e.nat_win)} 当地勝率${f(e.loc_win)} モーター2連率${f(e.motor_2, 1)}%`];
+    // 今節の着順。番組表では末尾に「同じ日のもう1つの出走のレース番号」が付くことがあるので外す
+    const other = Object.values(v.races).filter((x) => x.no !== race.no && x.entries.some((y) => y.regno === e.regno)).map((x) => String(x.no));
+    const sr = (e.series || "").trim().split(/\s+/).filter(Boolean);
+    if (other.includes(sr[sr.length - 1])) sr.pop();
+    if (sr.length) a.push(`今節の着順 ${sr.join(" ")}`);
+    if (bc?.n) a.push(`${c}コース ${[bc.p1, bc.p2, bc.p3].map((x) => f((x || 0) / bc.n * 100, 1)).join("/")}%（${bc.n}走）`);
+    if (ex?.exh != null) a.push(`展示${f(ex.exh)} チルト${f(ex.tilt, 1)}${st ? ` 展示ST${st.st}` : ""}`);
+    const o = og && [["1周", og.lap], ["まわり足", og.turn], ["直線", og.straight]].filter((x) => x[1] != null).map(([n, x]) => `${n}${f(x)}`).join(" ");
+    if (o) a.push(o);
+    L.push(a.join(" / "));
+  });
+  L.push("");
+  if (dm?.prob) {
+    const P = dm.prob, b6 = [1, 2, 3, 4, 5, 6], t3 = Object.entries(P["3連単"] || {});
+    L.push(`【自分のサイトの出目確率】${dm.exh ? "展示後" : "展示前"}・${LEANS.find((x) => x[0] === leanOf())[1]}`);
+    L.push(`1着率: ${b6.map((b) => `${b}号艇 ${pctS(P["単勝"]?.[b])}`).join("、")}`);
+    L.push(`3着以内率: ${b6.map((b) => `${b}号艇 ${pctS(t3.reduce((a, [k, p]) => a + (k.includes(String(b)) ? p : 0), 0))}`).join("、")}`);
+    L.push(`3連単の上位: ${t3.sort((x, y) => y[1] - x[1]).slice(0, 10).map(([k, p]) => `${k} ${pctS(p)}（${ofmt(od?.["3t"]?.[k])}倍）`).join("、")}`, "");
+  }
+  const total = list.reduce((a, m) => a + (m.amt || 0), 0);
+  L.push(`【自分の買い目】${list.length}点・合計 ${total.toLocaleString()}円（${od?.time ? `オッズ ${od.time}時点` : "締切時オッズ"}）`);
+  list.forEach((m) => {
+    const p = dm?.prob?.[DEME_KEY[m.t]]?.[demeKey(m.t, m.k)] ?? null, o = olo(od?.[m.t]?.[m.k]);
+    L.push(`${ONAME[m.t]} ${m.k} ${(m.amt || 0).toLocaleString()}円 / オッズ${ofmt(od?.[m.t]?.[m.k])} / 出目確率${pctS(p)} / 期待値${p != null && o > 0 ? (p * o).toFixed(2) : "-"}`);
+  });
+  if (d?.n) {
+    L.push("", "【サイトの自動診断】", `的中率 ${pctS(d.hit)}・当たっても損する確率 ${pctS(d.tori)}・全体の期待値 ${d.ev != null ? d.ev.toFixed(2) : "-"}`);
+    const j = (l) => l.map((m) => `${ONAME[m.t]} ${m.k}`).join("、");
+    if (d.over.length) L.push(`買われすぎ: ${j(d.over)}`);
+    if (d.toriL.length) L.push(`当たっても損: ${j(d.toriL)}`);
+    if (d.miss.length) L.push(`似た形で抜けている目: ${j(d.miss)}`);
+    if (d.cut.length) L.push(`切った艇が${d.depth}着以内に来る確率: ${d.cut.map((x) => `${x.b}号艇 ${pctS(x.p)}`).join("、")}`);
+  }
+  L.push("", "期待値は「出目確率×オッズ」です。出目確率は自作の計算なので、うのみにせず、展示や選手の成績と合わないところがあれば指摘してください。");
+  return L.join("\n");
+}
+
 // 買い目メモ: 合成オッズ・配分・想定払戻
 function openMemo(v, race, od) {
   state.memoSort = state.memoSort || "boat";
@@ -1767,6 +1924,8 @@ function openMemo(v, race, od) {
   if (state.memoSelKey !== memoK) { state.memoSelKey = memoK; state.memoSel = new Set(); }
   const sel = state.memoSel;
   [...sel].forEach((x) => { if (!list.some((m) => `${m.t}|${m.k}` === x)) sel.delete(x); });
+  if (state.memoUiKey !== memoK) { state.memoUiKey = memoK; state.memoDg = false; state.memoAsk = false; state.memoAskQ = ""; }
+  const dgOn = state.memoDg, askOn = state.memoAsk, ctxOk = state.memoCtx?.key === memoK;
   const boughtTotal = list.reduce((a, m) => a + (m.bought ? m.amt || 0 : 0), 0);
   const rows = sorted.map((m) => {
     const o = odd(m), pay = o ? Math.floor(o * m.amt) : null, pl = pay != null ? pay - total : null;
@@ -1801,6 +1960,13 @@ function openMemo(v, race, od) {
       <div class="note keep">合計 ${total.toLocaleString()}円・${list.length}点。期待値は「出目確率×オッズ」で、1.0より上（緑）なら得の見込み。オッズが更新されると自動で計算し直します。合成オッズは、全部の買い目を1つの賭けとみたときの倍率（払戻が揃う配分のとき）。目安オッズの合成は、出目確率から見た「これだけつけば五分」の倍率で、合成オッズの方が大きければ（緑）確率のわりに割に合う買い方です。</div>
     </div>
     ${warnBox}
+    ${list.length ? `<div class="dgbtns"><button class="pill2 ${dgOn ? "on" : ""}" id="mdiag">${dgOn ? "診断を閉じる" : "この買い目を診断"}</button><button class="pill2 ${askOn ? "on" : ""}" id="mask">${askOn ? "相談を閉じる" : "Claudeに相談"}</button></div>` : ""}
+    ${dgOn && list.length ? memoDiagHtml(memoDiag(list, od, state.memoDm?.prob), state.memoDm?.exh) : ""}
+    ${askOn && list.length ? `<div class="card"><h2>Claudeに相談</h2>
+      <input id="maskq" class="maskq" type="text" maxlength="300" placeholder="聞きたいこと（例: 3号艇は切っていい？）" value="${esc(state.memoAskQ || "")}">
+      <button class="pill2 on maskgo" id="maskgo" ${ctxOk ? "" : "disabled"}>${ctxOk ? "相談用の文章をコピー" : "データを読み込み中…"}</button>
+      <div class="note keep" id="maskmsg">コピーしたら、Claudeのアプリを開いて貼り付けてください。買い目・オッズ・出目確率・展示・選手の成績が入ります。</div>
+      <textarea id="masktx" class="masktx" readonly hidden></textarea></div>` : ""}
     <div class="orow"><div class="seg"><button class="pill2 ${state.memoSort === "boat" ? "on" : ""}" data-ms="boat">枠番順</button><button class="pill2 ${state.memoSort === "odds" ? "on" : ""}" data-ms="odds">オッズ順</button></div>
       <span class="cnt">${od?.time ? "オッズ " + esc(od.time) : "締切時オッズ"}</span></div>
     <div class="tbl"><table class="otbl memo"><thead><tr><th><input type="checkbox" class="mchk" id="mselall" ${list.length && sel.size === list.length ? "checked" : ""}></th><th>組番</th><th>オッズ</th><th>目安オッズ<br><small>出目確率</small></th><th>期待値</th><th>購入金額</th><th>想定払戻<br>収支</th><th>購入<br><small>した印</small></th></tr></thead><tbody>${rows || '<tr><td colspan="8" class="cnt">オッズをタップすると、ここに入ります</td></tr>'}</tbody></table></div>
@@ -1810,6 +1976,19 @@ function openMemo(v, race, od) {
   const re = () => openMemo(v, race, od);
   { const t = document.querySelector("#sheet .tbl"); if (t) t.scrollLeft = keepX; $("sheet").scrollTop = keepY; $("modal").scrollTop = keepY2; }
   document.querySelectorAll("[data-sel]").forEach((c) => c.onchange = () => { c.checked ? sel.add(c.dataset.sel) : sel.delete(c.dataset.sel); re(); });
+  const dg = $("mdiag"); if (dg) dg.onclick = () => { state.memoDg = !state.memoDg; re(); };
+  const ak = $("mask"); if (ak) ak.onclick = () => {
+    state.memoAsk = !state.memoAsk; re();
+    if (state.memoAsk && !ctxOk) memoCtxLoad(v, race).then((c) => { if (memoKey() !== c.key) return; state.memoCtx = c; const g = $("maskgo"); if (g) { g.disabled = false; g.textContent = "相談用の文章をコピー"; } });
+  };
+  const aq = $("maskq"); if (aq) aq.oninput = () => { state.memoAskQ = aq.value; };
+  const ag = $("maskgo"); if (ag) ag.onclick = async () => {
+    const tx = memoAskText(v, race, od, state.memoDm, state.memoCtx, memoLoad(), state.memoAskQ), box = $("masktx"), msg = $("maskmsg");
+    try { await navigator.clipboard.writeText(tx); ag.textContent = "コピーしました"; msg.textContent = "Claudeのアプリを開いて、貼り付けて送ってください。"; setTimeout(() => { ag.textContent = "相談用の文章をコピー"; }, 3000); }
+    catch (e) { box.hidden = false; box.value = tx; box.focus(); box.select(); msg.textContent = "自動でコピーできませんでした。下の文章を全部選んでコピーしてください。"; }
+  };
+  document.querySelectorAll("[data-dgdel]").forEach((b) => b.onclick = () => { const [t, k] = b.dataset.dgdel.split("|"); memoToggle(t, k, false); re(); });
+  document.querySelectorAll("[data-dgadd]").forEach((b) => b.onclick = () => { const [t, k] = b.dataset.dgadd.split("|"); memoToggle(t, k, true); re(); });
   const sa = $("mselall"); if (sa) sa.onchange = () => { if (sa.checked) list.forEach((m) => sel.add(`${m.t}|${m.k}`)); else sel.clear(); re(); };
   const ds = $("mdelsel"); if (ds) ds.onclick = () => { if (!sel.size) return; memoSave(memoLoad().filter((m) => !sel.has(`${m.t}|${m.k}`))); sel.clear(); re(); };
   // オッズの自動更新(30秒ごと。3回に1回は最新を直接読む)。入力中・閉じた後・別のレースでは止める
@@ -1820,9 +1999,16 @@ function openMemo(v, race, od) {
     const tick = async () => {
       if ($("modal").hidden || memoKey() !== myKey || !$("mclose")) return;
       // 金額の入力中は書き換えない(10秒後にもう一度)
-      if (document.activeElement?.tagName === "INPUT" || document.activeElement?.tagName === "SELECT") { state.memoTimer = setTimeout(tick, 10000); return; }
+      if (["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName)) { state.memoTimer = setTimeout(tick, 10000); return; }
       const hd = state.date.replace(/-/g, "");
       const nw = state.memoTick % 3 === 0 ? await getLive(hd, state.venue, race.no) : await getLiveRaw(hd, state.venue, race.no);
+      // メモを開いたまま展示が出たら、出目確率と相談用のデータも展示後のものに入れ替える
+      if (!state.memoDm?.exh && state.memoTick % 2 === 0) {
+        const [dm2, c2] = await Promise.all([computeDeme(race).catch(() => null), state.memoCtx?.key === myKey ? memoCtxLoad(v, race).catch(() => null) : null]);
+        if (memoKey() !== myKey) return;
+        if (dm2) state.memoDm = dm2;
+        if (c2?.key === myKey) state.memoCtx = c2;
+      }
       const newer = nw && (!od?.time || (nw.time || "") >= od.time);
       if ($("modal").hidden || memoKey() !== myKey || !$("mclose")) return;
       openMemo(v, race, newer ? { ...od, ...nw } : od);
