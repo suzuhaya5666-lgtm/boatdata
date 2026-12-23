@@ -1,8 +1,8 @@
 {
- "asof": "2026年12月21日現在",
- "fetched": "2026-12-23 05:00",
+ "asof": "2026年12月22日現在",
+ "fetched": "2026-12-23 16:25",
  "source": "https://www.boatrace-grandprix.jp/2026/rtg/sp/ranking.php",
- "prev_asof": "2026年12月20日現在",
+ "prev_asof": "2026年12月21日現在",
  "prev": {
   "4500": 1,
   "4320": 2,
@@ -344,7 +344,7 @@
    "name": "西岡顕心",
    "branch": "香川",
    "cls": "A1",
-   "money": 69160100
+   "money": 69172100
   },
   {
    "rank": 36,
@@ -352,7 +352,7 @@
    "name": "末永和也",
    "branch": "佐賀",
    "cls": "A1",
-   "money": 68263760
+   "money": 68286760
   },
   {
    "rank": 37,
@@ -496,7 +496,7 @@
    "name": "柳生泰二",
    "branch": "山口",
    "cls": "A1",
-   "money": 57684000
+   "money": 57791000
   },
   {
    "rank": 55,
