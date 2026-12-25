@@ -28,7 +28,9 @@ const NAMES = ["ZERO", "CLS_NUM", "demeQ", "demeAdjust", "featGroups", "defaultM
   // 自動の仮想スリット(画面の出目確率と同じ)
   "SLIT_LV", "slitRatio", "slitStOf", "slitAuto", "slitTri", "SLIT_WARN_X", "SLIT_GAP_K", "slitWarnOf", "SLIT_AUTO_W", "SLIT_AUTO_WS", "slitAutoW", "slitAutoWarn", "SLIT_CONF_HI", "slitConfOf", "slitApply",
   // 攻め手予想(自動、表示と振り返り用。出目には入れない)
-  "atkX", "attackPredict"];
+  "atkX", "attackPredict",
+  // 市場のオッズに予想と材料を足した見込み(mixBets)で使う
+  "KUSE_W", "KUSE_W_SG", "raceSG", "kuseOf", "kuseTri", "NIGE_MU", "nigeOf", "NOKO_CUT", "kimBuildTri", "KIM_B3", "kimPredict", "KIM_OTH_SC", "kimAlign"];
 const src = NAMES.map(pick).join("\n");
 var state = {};
 eval(src.replace(/^const /gm, "var "));
@@ -48,6 +50,7 @@ state.day = dayData;
 if (!dayData) process.exit(0);
 const model = J("data/model/weights.json"), vs = J("data/stats/venues.json");
 const ATK_MODEL = J("data/model/attack.json");
+const MIX = J("data/model/mix.json"), KIM_TRI = J("data/model/kim_tri.json"), KIM_MODEL = J("data/model/kimarite.json");
 globalThis.GCOURSE = J("data/model/gcourse.json");   // SG・G1でのコース別成績
 const nowD = new Date(Date.now() + 9 * 3600 * 1000).toISOString();
 const now = nowD.slice(11, 16), today = nowD.slice(0, 10);
@@ -298,6 +301,57 @@ const SLIT_STRAT_W = { f2: 0.5, bl10: 1, ana: 2, ana12x: 3 };
 const SLIT_ACC_W = 0.5;
 let SLIT_CUR = { r: null, w: 0 };
 const slitCur = (tri) => (SLIT_CUR.r && SLIT_CUR.w ? slitTri(tri, SLIT_CUR.r, SLIT_CUR.w) : tri);
+// 市場のオッズを出発点に、予想(正確性重視・決まり手から組む)と材料(展示のクセ・逃げ以外の成績・A級1艇・得意コース・頭のコース)を足した3連単の見込み。
+// log p = a×log(市場) + Σ係数×材料(data/model/mix.json)。見込みが市場の1.3倍以上・20倍まで(mix13)と1.4倍以上・50倍まで(mix14)の目を買う。
+// 検証(10場・枠なり・オッズのある10,852R、前半で決めて後半で確かめる): 対数尤度 市場だけより +0.0101±0.0028。
+//   回収率 1.3倍以上・20倍まで 103.6%・107.0%、1.4倍以上・50倍まで 135.6%・108.9%(誤差 ±16〜39%)。2026/12/26から
+function mixBets(code, race, order, adj, racers, ents, o3) {
+  if (!MIX || !KIM_TRI || !KIM_MODEL || Object.keys(o3).length < 100) return null;
+  const sg = false, kq = kuseOf(racers, order), nz = nigeOf(racers, order);
+  const accRaw = demeTri(adj.q, model, "acc");
+  const accT = kuseTri(accRaw, kq, "acc", sg);
+  state.venue = code;
+  const kp = kimAlign(kimPredict(KIM_MODEL, model, adj.Z, order, racers, ents[order[3]]?.class), accRaw);
+  const kimT = kp ? kuseTri(kimBuildTri(accRaw, demeTri(adj.q, model, "0"), kp, KIM_TRI, null), kq, "kim", sg) : accT;
+  const key = (c) => c.map((x) => order[x]).join("-");
+  const pA = {}, pK = {};
+  accT.forEach((t) => { pA[t.c.join("")] = t.p; }); kimT.forEach((t) => { pK[t.c.join("")] = t.p; });
+  const cls = [0, 1, 2, 3, 4, 5, 6].map((c) => c ? (CLS_NUM[ents[order[c]]?.class] || 0) >= 3 : false);
+  const nA = cls.filter(Boolean).length;
+  const apt = (c, j) => {   // 得意コース: そのコースの率(全コースの率へ apt_k 走分寄せる)÷全コースの率 のログ、コースの平均を引く
+    const v = racers[order[c]]?.capt;
+    if (!v) return 0;
+    const al = v.reduce((a, x) => [a[0] + x[0], a[1] + x[1], a[2] + x[2]], [0, 0, 0]), own = v[c - 1];
+    const b = (al[j] + 1) / (al[0] + 2);
+    return Math.log((own[j] + MIX.apt_k * b) / (own[0] + MIX.apt_k)) - Math.log(b) - (j === 1 ? MIX.apt_mu1 : MIX.apt_mu3)[c];
+  };
+  const A1 = [0, 1, 2, 3, 4, 5, 6].map((c) => (c ? apt(c, 1) : 0)), A3 = [0, 1, 2, 3, 4, 5, 6].map((c) => (c ? apt(c, 2) : 0));
+  const inv = {};
+  let si = 0;
+  const rows = [];
+  for (let x = 1; x <= 6; x++) for (let y = 1; y <= 6; y++) for (let z = 1; z <= 6; z++) {
+    if (x === y || y === z || x === z) continue;
+    const k = key([x, y, z]), o = o3[k] > 0 ? o3[k] : 0;
+    inv[k] = o ? 1 / o : 0; si += inv[k];
+    rows.push({ c: [x, y, z], k, o });
+  }
+  if (!(si > 0)) return null;
+  const sc = rows.map((r) => {
+    const [x, y, z] = r.c, m = Math.max(inv[r.k] / si, 1e-7), lm = Math.log(m), cc = r.c.join("");
+    r.m = m;
+    let s = MIX.a * lm + MIX.acc * (Math.log(Math.max(pA[cc] || 0, 1e-9)) - lm) + MIX.kim * (Math.log(Math.max(pK[cc] || 0, 1e-9)) - lm);
+    s += MIX.kuse[0] * kq[x] + MIX.kuse[1] * kq[y] + MIX.kuse[2] * kq[z];
+    s += x === 1 ? MIX.nige[0] * nz[y][0] : MIX.nige[1] * nz[x][1] + MIX.nige[2] * nz[y][2];
+    if (nA === 1 && cls[x]) s += MIX.loneA1;
+    s += MIX.apt[0] * A1[x] + MIX.apt[1] * A3[y] + MIX.apt[2] * A3[z] + (MIX.head[x] || 0);
+    return s;
+  });
+  const mx = Math.max(...sc), ex = sc.map((v) => Math.exp(v - mx)), sm = ex.reduce((a, b) => a + b, 0);
+  const r4 = (v) => Math.round(v * 10000) / 10000;
+  const all = rows.map((r, i) => ({ k: r.k, p: r4(ex[i] / sm), o: r.o || null, r: Math.round(ex[i] / sm / r.m * 100) / 100 }));
+  const pick = (lo, oh) => all.filter((t) => t.o && t.o <= oh && t.r >= lo).sort((a, b) => b.r - a.r);
+  return { r13: pick(1.3, 20), r14: pick(1.4, 50), top: all.sort((a, b) => b.p - a.p).slice(0, 10) };
+}
 function predictAll(code, race, bi, od, kake) {
   const base = predict(code, race, bi, od, kake, 0);
   const at = {};
@@ -305,7 +359,7 @@ function predictAll(code, race, bi, od, kake) {
   const f2 = get(SLIT_STRAT_W.f2), b1 = get(SLIT_STRAT_W.bl10), a2 = get(SLIT_STRAT_W.ana), a3 = get(SLIT_STRAT_W.ana12x);
   const ac = predict(code, race, bi, od, kake, SLIT_ACC_W, "acc");
   return { ...base, f2ex: f2.f2ex, f2x: f2.f2x, bl10: b1.bl10, ana: a2.ana, ana12: a2.ana12, ana12x: a3.ana12x,
-    hon_a: ac.hon, ex_a: ac.ex, ex1_a: ac.ex1, bl2_a: ac.bl2 ?? null, ex3_a: ac.ex3,
+    hon_a: ac.hon, ex_a: ac.ex, ex1_a: ac.ex1, bl2_a: ac.bl2 ?? null, ex3_a: ac.ex3, mix: base.mix ?? null,
     slitW: SLIT_CUR.r ? SLIT_STRAT_W : null,
     slitConf: SLIT_CUR.conf != null ? +SLIT_CUR.conf.toFixed(4) : null };   // 想定スリットの自信度(一番ありそうな形の確率)   // null = 注意の材料がそろわず、スリットを使っていない
 }
@@ -361,6 +415,7 @@ function predict(code, race, bi, od, kake, sw = 0, lean) {
     ...f2of(adj, order, od, code),
     // 同じ2連複1.5切替を中間の出目確率で(過去データで一番良かった形)
     f2x_m: f2of(adj, order, od, code, 0.5).f2x,
+    ...(!sw && !lean && hasOdds ? { mix: (() => { try { return mixBets(code, race, order, adj, racers, ents, o3); } catch (e) { console.log("mix", e.message); return null; } })() } : {}),
   };
 }
 

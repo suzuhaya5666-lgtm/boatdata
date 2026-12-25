@@ -650,6 +650,8 @@ def main():
               "kabe": [round((kabe[2][regno][1] + KIM_M * kabe_g[2]) / (kabe[2][regno][0] + KIM_M), 4), kabe[2][regno][0],
                        round((kabe[3][regno][1] + KIM_M * kabe_g[3]) / (kabe[3][regno][0] + KIM_M), 4), kabe[3][regno][0],
                        round(kabe_g[2], 4), round(kabe_g[3], 4)],
+              # コースごとの全期間の成績 [走, 1着, 3着内](コース1〜6)。市場のオッズに材料を足す見込み(pred.js の mixBets)の得意コースに使う
+              "capt": [[sum(1 for r in recs if r[2] == c), sum(1 for r in recs if r[2] == c and r[3] == 1), sum(1 for r in recs if r[2] == c and r[3] in (1, 2, 3))] for c in range(1, 7)],
               # 展示のクセ [いつもの展示の速さ(10走分0へ寄せる、+なら速い), 回数]
               "exq": [round(exq[regno][0] / (exq[regno][1] + 10), 4), exq[regno][1]],
               # コースごとの [逃げのときの2着・逃げ以外の1着・逃げ以外の2着] の、分けない率との差(ロジット、20走分寄せる)
