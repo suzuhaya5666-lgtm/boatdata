@@ -352,6 +352,25 @@ function mixBets(code, race, order, adj, racers, ents, o3) {
   const pick = (lo, oh) => all.filter((t) => t.o && t.o <= oh && t.r >= lo).sort((a, b) => b.r - a.r);
   return { r13: pick(1.3, 20), r14: pick(1.4, 50), top: all.sort((a, b) => b.p - a.p).slice(0, 10) };
 }
+// 展開買い目(オッズは使わない。毎レース出す): 決まり手から組んだ3連単(kimBuildTri)で、
+//   hon 本線 = 確率の高い6点 / gy 逆目 = 1コース以外で1着率が一番高い艇を頭にした6点。目展示でインが怪しいと見た時に選ぶ
+// 検証(2025/10〜2026/12・枠なり、前半で並びの比を決めて後半10,975Rで確認、毎レース6点):
+//   本線 的中43.6%・回収82.6%(決まり手を入れない上位6点は42.8%・82.5%)、逆目 的中13.8%・回収77.5%・的中配当の中央値2,330円
+function tenkaiBets(code, order, adj, racers, ents, kc) {
+  if (!KIM_TRI || !KIM_MODEL) return null;
+  state.venue = code;
+  const raw = demeTri(adj.q, model, "0"), tri = kakeTri(raw, kc);
+  const kp = kimAlign(kimPredict(KIM_MODEL, model, adj.Z, order, racers, ents[order[3]]?.class), tri);
+  if (!kp) return null;
+  const all = kimBuildTri(tri, raw, kp, KIM_TRI, null);
+  const win = [0, 0, 0, 0, 0, 0, 0];
+  all.forEach((t) => { win[t.c[0]] += t.p; });
+  const rc = [2, 3, 4, 5, 6].reduce((a, c) => (win[c] > win[a] ? c : a), 2);
+  const kim = kp.filter((r) => r.k === rc && r.p > 0).sort((a, b) => b.p - a.p)[0];
+  const r4 = (x) => Math.round(x * 10000) / 10000;
+  const six = (l) => l.slice(0, 6).map((t) => ({ k: t.c.map((c) => order[c]).join("-"), p: r4(t.p) }));
+  return { hon: six(all), gy: six(all.filter((t) => t.c[0] === rc)), head: order[rc], kim: kim?.t || null };
+}
 function predictAll(code, race, bi, od, kake) {
   const base = predict(code, race, bi, od, kake, 0);
   const at = {};
@@ -415,6 +434,7 @@ function predict(code, race, bi, od, kake, sw = 0, lean) {
     ...f2of(adj, order, od, code),
     // 同じ2連複1.5切替を中間の出目確率で(過去データで一番良かった形)
     f2x_m: f2of(adj, order, od, code, 0.5).f2x,
+    ...(!sw && !lean ? { tk: (() => { try { return tenkaiBets(code, order, adj, racers, ents, kc); } catch (e) { console.log("tk", e.message); return null; } })() } : {}),
     ...(!sw && !lean && hasOdds ? { mix: (() => { try { return mixBets(code, race, order, adj, racers, ents, o3); } catch (e) { console.log("mix", e.message); return null; } })() } : {}),
   };
 }

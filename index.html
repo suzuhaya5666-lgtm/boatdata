@@ -356,6 +356,8 @@
   .bcell .bv2 { font-size: 9.5px; letter-spacing: -.3px; white-space: nowrap; font-weight: 400; }
   table.bvt td, table.bdt td { padding: 6px 4px; } table.bvt td.y, table.bdt td.y { text-align: right; font-variant-numeric: tabular-nums; }
   table.bdt tr.bhit td { background: #fff4e6; }
+  .tkb { padding: 10px 0; border-top: 1px solid var(--line); } .tkh { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; } .tkh .pill2 { margin-left: auto; min-height: 44px; } .tkh .pill2:disabled { opacity: .5; }
+  .tkg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; margin-top: 6px; } .tkg > div { display: flex; align-items: center; gap: 3px; padding: 3px 4px; border-radius: 6px; } .tkg small { margin-left: 4px; } .tkg .tkhit { background: #fff4e6; } .tkr { margin-top: 6px; font-size: 13px; }
   tr.srow { cursor: pointer; }
   tr.srow:active td { background: #eef4ff; }
   table.bdt tr[data-dst], table.bcmp tr[data-bst] { cursor: pointer; }
@@ -1339,6 +1341,49 @@ function betsOf(pre, post, live) {
   }
   return out;
 }
+// 展開買い目(pred.js の tenkaiBets)。「買った」を押すと、その6点を買い目メモに購入済み(1点100円)で入れ、
+// 買い目に選んだ印 sa = {tk_hon: 1, tk_gy: 1} をつける(収支タブで、選んだレースだけの成績を出すため)
+const TK_SETS = [["tk_hon", "hon", "本線"], ["tk_gy", "gy", "逆目"]];
+const tkOn = (nm) => memoLoad().some((m) => m.sa?.[nm]);
+function tkToggle(nm, ks) {
+  let l = memoLoad();
+  if (l.some((m) => m.sa?.[nm])) {
+    l = l.filter((m) => {
+      if (!m.sa?.[nm]) return true;
+      delete m.sa[nm];
+      if (Object.keys(m.sa).length) { m.amt = Math.max(100, (m.amt || 0) - 100); return true; }
+      delete m.sa;
+      if (!m.s0) return false;   // 展開買い目だけで入れた目は消す
+      m.amt = m.s0.amt; m.bought = m.s0.bought; delete m.s0;
+      return true;
+    });
+  } else {
+    ks.forEach((k) => {
+      const m = l.find((x) => x.t === "3t" && x.k === k);
+      if (!m) { l.push({ t: "3t", k, amt: 100, bought: true, sa: { [nm]: 1 } }); return; }
+      if (!m.sa) { m.s0 = { amt: m.amt || 100, bought: !!m.bought }; m.sa = {}; if (!m.bought) m.amt = 0; }
+      m.amt = (m.amt || 0) + 100; m.bought = true; m.sa[nm] = 1;
+    });
+  }
+  memoSave(l);
+}
+function tkCard(slot, live, po, closed, cmb) {
+  const src = slot.post?.tk ? slot.post : slot.pre, tk = src?.tk;
+  if (!tk) return "";
+  const o3 = live?.["3t"] || {}, hit = po?.["3連単"] || [];
+  const blk = TK_SETS.map(([nm, f, name]) => {
+    const it = tk[f] || [], on = tkOn(nm);
+    if (!it.length) return "";
+    const p = it.reduce((a, z) => a + z.p, 0), ret = hit.filter((x) => it.some((z) => z.k === x.combo)).reduce((a, x) => a + (x.yen || 0), 0);
+    return `<div class="tkb"><div class="tkh"><b>${name}</b><small class="cnt">${f === "gy" ? `${tk.head}の頭${tk.kim ? `（${esc(tk.kim)}）` : ""}・` : ""}当たる確率${Math.round(p * 100)}%</small>
+        <button class="pill2 ${on ? "on" : ""}" data-tk="${nm}" ${closed && !on ? "disabled" : ""}>${on ? "買った（取消）" : closed ? "締切" : "買った"}</button></div>
+      <div class="tkg">${it.map((z) => `<div class="${hit.some((x) => x.combo === z.k) ? "tkhit" : ""}">${cmb(z.k)}<small class="cnt">${o3[z.k] ? `${o3[z.k]}倍` : ""}</small></div>`).join("")}</div>
+      ${po ? `<div class="tkr">払戻 ${ret ? `<b class="plus">${ret.toLocaleString()}円</b>` : "0円"} <small class="cnt">（${it.length * 100}円）</small></div>` : ""}</div>`;
+  }).join("");
+  return `<div class="card"><h2>展開買い目</h2>
+    <div class="meta"><span>${src === slot.post ? "展示後の予想" : "展示前の予想（展示が出ると作り直します）"}</span></div>${blk}
+    <div class="note">決まり手の予想から組んだ3連単です。オッズは使わず、毎レース出します。本線は確率の高い6点、逆目は1コース以外で1着率が一番高い艇を頭にした6点。過去データ（毎レース購入）は、本線が的中43.6%・回収82.6%、逆目が的中13.8%・回収77.5%です。「買った」を押すと、その6点が買い目メモに購入済み（1点100円）で入り、選んだレースだけの成績が収支タブに出ます。締切後は押せません。</div></div>`;
+}
 let betTimer = null;
 async function drawBetTab(v, race, silent) {
   if (!silent) loading();
@@ -1392,7 +1437,7 @@ async function drawBetTab(v, race, silent) {
         <td>${it.map(([kk, amt, o]) => `<div class="${po && payOf(kk, amt) > 0 ? "plus" : ""}">${cmb(kk)} <small class="cnt">${({ "3連単": "3単", "2連単": "2単", "2連複": "2複", "3連複": "3複" })[typOf(kk)]}${amt !== 100 ? " " + amt + "円" : ""}${o ? " " + o + "倍" : ""}</small></div>`).join("")}</td>
         <td class="y">${ret == null ? "-" : ret ? `<b class="plus">${ret.toLocaleString()}</b>` : "0"}</td></tr>`;
     }).join("");
-    $("view-race").innerHTML = `
+    $("view-race").innerHTML = `${tkCard(slot, live, po, closed, cmb)}
       <div class="card"><h2>検証買目 ${race.no}R</h2>
         <div class="meta"><span>${status}</span>${r3 ? `<span>結果 ${esc(r3)}</span>` : ""}</div>
         <div class="tbl"><table class="cmp bdt"><thead><tr><th>買い方</th><th>買い目</th><th>払戻</th></tr></thead><tbody>${cards}</tbody></table></div>
@@ -1400,6 +1445,13 @@ async function drawBetTab(v, race, silent) {
         ${post ? `<div class="meta" style="margin-top:6px"><span>逃げ ${Math.round((post.nige || 0) * 100)}%</span>${post.are ? `<span>${esc(post.are)}</span>` : ""}${post.fav ? `<span>1番人気 ${post.fav}倍</span>` : ""}</div>` : ""}
       </div>`;
   }
+  const tkNow = slot?.post?.tk || slot?.pre?.tk;
+  $("view-race").querySelectorAll("[data-tk]").forEach((b) => { b.onclick = () => {
+    const nm = b.dataset.tk, f = TK_SETS.find((x) => x[0] === nm)[1], n = nowJST();
+    const late = state.date < n.date || (state.date === n.date && race.deadline && n.time.slice(0, 5) >= race.deadline);
+    if (!late || tkOn(nm)) tkToggle(nm, (tkNow?.[f] || []).map((z) => z.k));
+    drawBetTab(v, race, true);
+  }; });
   if (!closed || (closed && !po)) betTimer = setTimeout(() => { if (state.dtab === "bet" && `${state.venue}_${state.race}` === key && state.screen === "detail") drawBetTab(v, race, true); }, 30000);
 }
 
@@ -4918,6 +4970,25 @@ async function renderBets() {
       <div class="bcal">${WD.map((w, i) => `<div class="bwd ${i === 0 ? "sun" : i === 6 ? "sat" : ""}">${w}</div>`).join("")}${cells}</div>
       <div class="note keep">日付を押すと、その日のレースごとの収支が出ます。</div>
     </div>`;
+  // 展開買い目: 自分で選んで買ったレースと、毎レース買った場合(集計用予想)を並べる。どちらも1点100円でそろえる
+  const tkSum = user ? (() => {
+    const pct = (a, b) => (b ? `${(a / b * 100).toFixed(1)}%` : "-");
+    const trs = TK_SETS.map(([nm, , name]) => {
+      const a = [0, 0, 0, 0], b = [0, 0, 0, 0];
+      races.filter((r) => r.done && (BT.scope === "all" || r.code === BT.scope)).forEach((r) => {
+        const it = r.items.filter((m) => m.sa?.[nm]);
+        if (!it.length) return;
+        const ret = it.reduce((s, m) => s + memoPay(r.po, { ...m, amt: 100 }), 0);
+        a[0] += it.length * 100; a[1] += ret; a[2] += ret > 0 ? 1 : 0; a[3] += 1;
+      });
+      Object.values(pnl?.days || {}).forEach((vs) => Object.entries(vs).forEach(([code, x]) => {
+        if (BT.scope === "all" || code === BT.scope) (x.sum?.[nm] || []).forEach((y, i) => { b[i] += y; });
+      }));
+      return a[3] || b[3] ? [a, b].map((x, i) => `<tr><td class="name">${i ? "毎レース買った場合" : `<b>${name}</b> 選んだレース`}</td><td>${x[3]}R</td><td>${pct(x[2], x[3])}</td><td class="${x[3] && x[1] >= x[0] ? "plus" : ""}">${pct(x[1], x[0])}</td></tr>`).join("") : "";
+    }).join("");
+    return trs ? `<div class="card"><h2 style="font-size:16px">展開買い目の成績</h2><div class="tbl"><table class="cmp bdt"><thead><tr><th></th><th>レース</th><th>的中率</th><th>回収率</th></tr></thead><tbody>${trs}</tbody></table></div>
+      <div class="note keep">選んだレースは、検証買目タブの「買った」を押したレース。1点100円でそろえています。レース数が少ないうちは、差は偶然で大きく動きます。</div></div>` : "";
+  })() : "";
   const empty = !rows.length ? `<div class="card cnt">${user ? "まだ結果の出た買い目メモがありません。オッズタブでオッズを押すと、買い目メモに入ります。" : "まだ集計できる予想がありません。"}</div>` : "";
   // 買い方の比較: 過去データでの検証(backtest.json) と 集計用予想の実績(全期間)
   let cmp = "";
@@ -4960,7 +5031,7 @@ async function renderBets() {
         <div class="note keep">結果待ちの買い目（買い目メモで入れた分も含む）。</div>` : ""}
     </div>`;
   })() : "";
-  box.innerHTML = head + manual + empty + summary + cal + cmp;
+  box.innerHTML = head + manual + empty + summary + tkSum + cal + cmp;
   if (user) {
     const mf = BT.mform, msg = (t) => { const el = $("mfmsg"); if (el) el.textContent = t; };
     ["mfdate", "mfcode", "mfno", "mft"].forEach((id) => $(id).onchange = (e) => { const k = { mfdate: "date", mfcode: "code", mfno: "no", mft: "t" }[id]; mf[k] = id === "mfno" ? Number(e.target.value) : e.target.value; });
