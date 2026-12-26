@@ -3834,21 +3834,29 @@ function sumBy(tri, keyFn) {
   return [...m.entries()].map(([k, p]) => ({ k, p })).sort((a, b) => b.p - a.p);
 }
 
+// 進入が枠なりでないレースは、前付けなども入れて学習した重み(weights_shin.json、model.py の shin_weights)を使う。
+// 検証(2026/12/26): 枠なりでないレースの3連単の対数尤度 前半 +0.0061・後半 +0.0039。枠なりのレースは今までの重み
+function modelFor(m0, ms, order) {
+  if (!m0 || !ms?.coef || !order || order.every((b, c) => b === c)) return m0;
+  return (modelFor.memo?.m0 === m0 && modelFor.memo?.ms === ms) ? modelFor.memo.m : (modelFor.memo = { m0, ms, m: { ...m0, W: ms.W, sd: ms.sd, org_cm: ms.org_cm, coef: ms.coef, cbias: ms.cbias, combos: ms.combos, default_mask: ms.default_mask, shin: true } }).m;
+}
+
 // 出目確率タブと同じ設定(進入・材料)で、艇番ベースの確率を出す
 async function computeDeme(race, lean) {
   // lean: 予想の寄せ方(省略で画面の設定)。荒れアラートは補正なし(0)で作った境目なので 0 を渡す
   const vc = race._v || state.venue;
   const hd = state.date.replace(/-/g, "");
-  const [model, vs, bi, ...files] = await Promise.all([
+  const [model0, vs, bi, ...files] = await Promise.all([
     cached("data/model/weights.json"), cached("data/stats/venues.json").then(async (x) => { globalThis.GCOURSE ??= await cached("data/model/gcourse.json").catch(() => null); return x; }),
     getBefore(hd, vc, race.no).then((b) => withSeries(b, hd, vc)),
     ...race.entries.map((e) => cached(`data/stats/racers/${e.regno}.json`))]);
-  if (!model || !vs) return null;
+  if (!model0 || !vs) return null;
   const racers = Object.fromEntries(race.entries.map((e, i) => [e.boat, files[i]]));
   const ents = Object.fromEntries(race.entries.map((e) => [e.boat, e]));
   let base = [0, 1, 2, 3, 4, 5, 6];
   if (bi?.start?.length === 6) base = [0, ...bi.start.map((s) => s.boat)];
   const order = state.orders?.[`${state.date}_${vc}_${race.no}`] || base;
+  const model = modelFor(model0, await cached("data/model/weights_shin.json").catch(() => null), order);
   const adj = demeAdjust(demeQ(order, racers, vs.venues[vc].all, model), order, ents, racers, bi, model, race);
   // 勝負駆けの補正(荒れアラートは補正なしで作った境目なので lean=0 のときはかけない)
   const kc = lean === 0 || lean === "0" ? {} : { ...kakeByCourse(await kakeConds(state.date, vc, race), order), sg0: sgFirstCourses(order, racers, state.day?.venues?.[vc]?.grade, vc, state.date) };
@@ -3899,14 +3907,14 @@ async function drawDemeTab(v, race, keepPos) {
   const keepY = keepPos ? window.scrollY : null;
   if (!keepPos) loading();
   const hd = state.date.replace(/-/g, "");
-  const [model, vs, bi, ...files] = await Promise.all([
+  const [model0, vs, bi, ...files] = await Promise.all([
     cached("data/model/weights.json"), cached("data/stats/venues.json").then(async (x) => { globalThis.GCOURSE ??= await cached("data/model/gcourse.json").catch(() => null); return x; }),
     getBefore(hd, state.venue, race.no).then((b) => withSeries(b, hd, state.venue)),
     ...race.entries.map((e) => cached(`data/stats/racers/${e.regno}.json`))]);
   const kimModel = await cached("data/model/kimarite.json");
   const nige2 = await cached("data/model/nige2.json");
   if (state.dtab !== "deme") return;
-  if (!model || !vs) { $("view-race").innerHTML = '<div class="empty">出目確率のデータがまだありません。</div>'; return; }
+  if (!model0 || !vs) { $("view-race").innerHTML = '<div class="empty">出目確率のデータがまだありません。</div>'; return; }
   const racers = Object.fromEntries(race.entries.map((e, i) => [e.boat, files[i]]));
   const ents = Object.fromEntries(race.entries.map((e) => [e.boat, e]));
 
@@ -3917,6 +3925,7 @@ async function drawDemeTab(v, race, keepPos) {
   state.orders = state.orders || {};
   const order = state.orders[key] || base;
   const custom = !!state.orders[key];
+  const model = modelFor(model0, await cached("data/model/weights_shin.json").catch(() => null), order);
 
   const adj = demeAdjust(demeQ(order, racers, vs.venues[state.venue].all, model), order, ents, racers, bi, model, race);
   state.eyes = state.eyes || {};

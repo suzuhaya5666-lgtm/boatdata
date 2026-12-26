@@ -27,6 +27,9 @@ from stats import f_period, grade_cat, lady_cc, load_races, started  # noqa: E40
 import gcourse  # noqa: E402
 GIDX = {}
 T0 = time.time()
+# 1 にすると、前付けなど枠なりでないレースも学習に入れる(検証用。ふだんは枠なりだけ)
+SHIN_TRAIN = os.environ.get("MODEL_SHIN") == "1"
+WAKU = []   # build() の行ごとに、枠なりのレースなら True
 from collect import load_grades  # noqa: E402
 
 M = 10           # 回数が少ないときに場平均へ寄せる強さ(10走分)
@@ -192,6 +195,7 @@ def build():
                 a[0] += e.get("place") or 6
                 a[1] += 1
     SETSU_CM.clear()
+    WAKU.clear()
     ROWMETA.clear()
     RESULTS.clear()
     for code in VENUES:
@@ -211,7 +215,8 @@ def build():
                 rcat = "women" if grade_cat(_g) == "sgg1" and lady_cc(_g, race) else grade_cat(_g)   # 全員女子ならG2レディースCC
                 if code not in VENUES or sorted(courses) != [1, 2, 3, 4, 5, 6]:
                     continue
-                if any(e["course"] != e["boat"] for e in ents):  # 前付けなど枠なりでないレースは学習に使わない
+                waku = all(e["course"] == e["boat"] for e in ents)
+                if not waku and not SHIN_TRAIN:  # 前付けなど枠なりでないレースは学習に使わない
                     continue
                 pl = {e.get("place"): e["course"] for e in ents}
                 if not all(p in pl for p in (1, 2, 3)):
@@ -270,6 +275,7 @@ def build():
                 f[:, 18:22] = slit_feats([slit_st(courses[k]["regno"], k, fcnt[(courses[k]["regno"], f_period(day))], stN, stF, stNc, stFc)
                                           for k in range(1, 7)])
                 X.append(x); N.append(n); P.append(prior); Y.append([pl[1], pl[2], pl[3]]); F.append(f)
+                WAKU.append(waku)
                 ROWMETA.append((code, day, int(race["no"]), {k: courses[k]["regno"] for k in range(1, 7)},
                                 {k: courses[k].get("motor_no") for k in range(1, 7)}))
                 H.append(any(e.get("nat_win") is not None for e in de.values()))  # 出走表(勝率など)があるレースか
@@ -833,7 +839,69 @@ def setsu_by_expect(E):
     return out
 
 
+def shin_weights():
+    """前付けなど枠なりでないレースも入れて学習した重み(いつもの組み合わせだけ)を weights_shin.json に保存する。
+    画面・pred.js は、進入が枠なりでないレースだけこちらの W・coef・cbias・sd・org_cm を使う。
+    検証(古い6割で決めて新しい4割、2026/12/26): 枠なりでないレース 3連単の対数尤度 前半 +0.0061±0.0023・後半 +0.0039±0.0022。
+    枠なりのレースは −0.0018〜−0.0024 と悪くなるので、枠なりのレースは今までどおり weights.json"""
+    global SHIN_TRAIN
+    SHIN_TRAIN = True
+    try:
+        X, N, P, Y, F, H, V, S, KD, KR, KY, first, last = build()
+    finally:
+        SHIN_TRAIN = False
+    W, losses = fit(X, N, P, Y)
+    prog = np.where(H)[0]
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        F, org_cm = org_transform(F, V)
+        Zp, sd = standardize(F[prog])
+    Z = np.zeros((len(Y), 7, len(FEATURES)))
+    Z[prog] = Zp
+    LQ = base_lq(X, N, P, W)
+    SI, MI = FEATURES.index("setsu"), FEATURES.index("motor_form")
+    FI = [FEATURES.index("form"), FEATURES.index("form_young")]
+    feats0 = [i for i in range(len(FEATURES)) if i not in (SI, MI, *FI, *GROUPS[SLIT_GROUP])]
+    c0, b0 = fit_logit(LQ, Z, Y, V, S, KD, feats0, True, rows=prog)
+    E = {}
+    for st in range(0, len(prog), 4000):
+        rr = prog[st:st + 4000]
+        mg = predict_marg(LQ, Z, Y, V, S, KD, c0, b0, rr)
+        ex_place = mg[:, :, 0] + 2 * mg[:, :, 1] + 3 * mg[:, :, 2] + 5 * (1 - mg.sum(2))
+        for r_, i in enumerate(rr):
+            code, day, no = ROWMETA[i][:3]
+            for k in range(1, 7):
+                E[(code, day, no, k)] = float(ex_place[r_, k])
+    F[:, :, SI] = setsu_by_expect(E)
+    F[:, :, MI] = motor_by_expect(E)
+    F[:, :, FI] = form_by_expect(E)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        Zp, sd = standardize(F[prog])
+    Z = np.zeros((len(Y), 7, len(FEATURES)))
+    Z[prog] = Zp
+    ng = len(GROUPS)
+    dm = (1 << (ng + 1)) - 1
+    for g in DEFAULT_OFF:
+        dm &= ~(1 << g)
+    feats = [i for g in range(ng) if dm >> g & 1 for i in GROUPS[g]]
+    c_all, b_all = fit_logit(LQ, Z, Y, V, S, KD, feats, bool(dm >> ng & 1), rows=prog)
+    out = os.path.join(os.path.dirname(OUT), "weights_shin.json")
+    today = dt.datetime.now(JST).date()
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump({"month": f"{today:%Y-%m}", "races": int(len(Y)), "shin_races": int(len(Y) - sum(WAKU)),
+                   "from": first.isoformat(), "to": last.isoformat(), "W": np.round(W, 4).tolist(),
+                   "sd": np.round(sd, 4).tolist(), "org_cm": org_cm, "default_mask": dm,
+                   "coef": c_all, "cbias": b_all, "combos": {str(dm): {"coef": c_all, "cbias": b_all}}},
+                  f, ensure_ascii=False, separators=(",", ":"))
+    print(f"枠なりでないレースも入れた重みを作成: {len(Y)}レース(うち枠なりでない {len(Y) - sum(WAKU)})")
+
+
 def main():
+    if "--shin-only" in sys.argv:
+        shin_weights()
+        return
     force = "--force" in sys.argv
     today = dt.datetime.now(JST).date()
     if os.path.exists(OUT) and not force:
@@ -928,6 +996,7 @@ def main():
         json.dump(kim, f, ensure_ascii=False, separators=(",", ":"))
     print("予想決まり手: " + ", ".join(f"{c} {v['races']}レース" for c, v in kim["venues"].items()))
     print(f"重みを作成: {len(Y)}レース(材料の係数は {len(prog)}レース)、組み合わせ {len(combos)}通り")
+    shin_weights()
 
 
 if __name__ == "__main__":

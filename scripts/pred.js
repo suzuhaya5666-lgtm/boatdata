@@ -28,7 +28,7 @@ const NAMES = ["ZERO", "CLS_NUM", "demeQ", "demeAdjust", "featGroups", "defaultM
   // 自動の仮想スリット(画面の出目確率と同じ)
   "SLIT_LV", "slitRatio", "slitStOf", "slitAuto", "slitTri", "SLIT_WARN_X", "SLIT_GAP_K", "slitWarnOf", "SLIT_AUTO_W", "SLIT_AUTO_WS", "slitAutoW", "slitAutoWarn", "SLIT_CONF_HI", "slitConfOf", "slitApply",
   // 攻め手予想(自動、表示と振り返り用。出目には入れない)
-  "atkX", "attackPredict",
+  "atkX", "attackPredict", "modelFor",
   // 市場のオッズに予想と材料を足した見込み(mixBets)で使う
   "KUSE_W", "KUSE_W_SG", "raceSG", "kuseOf", "kuseTri", "NIGE_MU", "nigeOf", "NOKO_CUT", "kimBuildTri", "KIM_B3", "kimPredict", "KIM_OTH_SC", "kimAlign"];
 const src = NAMES.map(pick).join("\n");
@@ -48,7 +48,8 @@ const dayData = J(`data/races/${day.slice(0, 4)}/${day}.json`);
 state.date = date;
 state.day = dayData;
 if (!dayData) process.exit(0);
-const model = J("data/model/weights.json"), vs = J("data/stats/venues.json");
+const MODEL0 = J("data/model/weights.json"), MODEL_SHIN = J("data/model/weights_shin.json"), vs = J("data/stats/venues.json");
+let model = MODEL0;   // 進入が枠なりでないレースは predict() で weights_shin.json の重みに切り替える(modelFor)
 const ATK_MODEL = J("data/model/attack.json");
 const MIX = J("data/model/mix.json"), KIM_TRI = J("data/model/kim_tri.json"), KIM_MODEL = J("data/model/kimarite.json");
 globalThis.GCOURSE = J("data/model/gcourse.json");   // SG・G1でのコース別成績
@@ -387,6 +388,7 @@ function predict(code, race, bi, od, kake, sw = 0, lean) {
   const ents = Object.fromEntries(race.entries.map((e) => [e.boat, e]));
   let order = [0, 1, 2, 3, 4, 5, 6];
   if (bi?.start?.length === 6) order = [0, ...bi.start.map((s) => s.boat)];
+  model = modelFor(MODEL0, MODEL_SHIN, order);
   const adj = demeAdjust(demeQ(order, racers, vs.venues[code].all, model), order, ents, racers, bi, model, { ...race, _v: code });
   const kc = { ...kakeByCourse(kake, order), sg0: sgFirstCourses(order, racers, state.day?.venues?.[code]?.grade, code, state.date) };   // 勝負駆け・SG初出場の補正(画面の出目確率と同じ)
   // 自動のスリット予想(のぞき・凹みの注意から作る1〜4コースの形)。重み sw は買い方ごと(predictAll)
