@@ -360,6 +360,10 @@ function mixBets(code, race, order, adj, racers, ents, o3) {
 // 検証(2025/10〜2026/12・10場 29,094R、選手成績は毎月その時点まで、毎レース6点。節間成績なし): 本線 的中41.6→41.8%・回収81.7→82.7%(差 前半+1.1・後半+0.8、±0.7)、
 //   逆目 的中13.3%・回収76.7→75.4%(差は誤差 ±1.1 と同じくらい)。本線と逆目をレースごとに自動で切り替えても、本線だけより良くならない
 //   逆目の頭を「1着率が一番高い艇」から今の選び方に: 的中13.3→13.1%・回収75.4→78.0%(差 前半+3.6・後半+1.7、全体 +2.6±1.2)。上回る決まり手がない13%のレースは 的中4.5%・回収56%
+//   wd 逆目を広げる(2026/12/27〜、これだけオッズを使う): 決まり手が場の平均を上回るコース(1コース以外)を差の大きい順に2艇まで頭にして、
+//     頭ごとに確率の高い6点の中から、期待値(確率×オッズ)1.3以上・20倍以上の目だけ。上限なし
+//     検証(最終オッズのある14,284R中、買い目が出た7,764R・平均2.9点): 的中3.3%・回収104.6±8.6%(前半117・後半91)。うち100倍超 101.1±13%。
+//     7番目以降の目まで広げると100倍超は 91.6%(8点)・78.6%(12点)に下がる(高いオッズの目は予想の確率が高めに出る)。2艇の12点を全部買うと80.9%
 // 2026/12/27: 出目確率タブの「決まり手から組む」と同じ計算にそろえた(正確性重視の1着・内の壁・自動スリット・スロー/ダッシュ・残し率・展示のクセ・逃げ/逃げ以外の成績。
 //   手で入れた補正は入らない)。それまでは補正の入らない出目から組んでいて、画面の上位6点と違っていた
 function kimScreenTri(code, race, order, adj, racers, ents, bi, kc) {
@@ -372,7 +376,8 @@ function kimScreenTri(code, race, order, adj, racers, ents, bi, kc) {
   const all = kimBuildTri(tri, demeTri(adj.q, model, "0"), kp, KIM_TRI, nokoOf(racers, order));
   return { kp, all: nigeTri(kuseTri(all, kuseOf(racers, order), "kim", raceSG({ ...race, _v: code }, model.female)), nigeOf(racers, order), "kim") };
 }
-function tenkaiBets(code, race, order, adj, racers, ents, bi, kc) {
+const TK_WIDE = { heads: 2, top: 6, ev: 1.3, odds: 20 };
+function tenkaiBets(code, race, order, adj, racers, ents, bi, kc, o3) {
   if (!KIM_TRI || !KIM_MODEL) return null;
   state.venue = code;
   const r = kimScreenTri(code, race, order, adj, racers, ents, bi, kc);
@@ -382,12 +387,17 @@ function tenkaiBets(code, race, order, adj, racers, ents, bi, kc) {
   all.forEach((t) => { win[t.c[0]] += t.p; });
   // 逆目の頭(2026/12/27〜): 予想決まり手(1コース以外)が場の平均を一番大きく上回るコース。上回る決まり手がなければ、1着率が一番高いコース(up: 0)
   //   めったに出ない決まり手(平均1.5%未満で予想も3%未満。画面の予想決まり手の表に出ないもの)は見ない
-  const over = kp.filter((r) => r.k >= 2 && (r.avg >= 0.015 || r.p >= 0.03) && r.p > r.avg).sort((a, b) => (b.p - b.avg) - (a.p - a.avg))[0];
+  const overs = kp.filter((r) => r.k >= 2 && (r.avg >= 0.015 || r.p >= 0.03) && r.p > r.avg).sort((a, b) => (b.p - b.avg) - (a.p - a.avg)), over = overs[0];
   const rc = over ? over.k : [2, 3, 4, 5, 6].reduce((a, c) => (win[c] > win[a] ? c : a), 2);
   const kim = over || kp.filter((r) => r.k === rc && r.p > 0).sort((a, b) => b.p - a.p)[0];
   const r4 = (x) => Math.round(x * 10000) / 10000;
   const six = (l) => l.slice(0, 6).map((t) => ({ k: t.c.map((c) => order[c]).join("-"), p: r4(t.p) }));
-  return { hon: six(all), gy: six(all.filter((t) => t.c[0] === rc)), head: order[rc], kim: kim?.t || null, kp: kim ? r4(kim.p) : null, ka: kim ? r4(kim.avg) : null, up: over ? 1 : 0 };
+  const hs = overs.filter((r, i) => overs.findIndex((x) => x.k === r.k) === i).slice(0, TK_WIDE.heads);
+  const wh = hs.map((r) => ({ b: order[r.k], kim: r.t, kp: r4(r.p), ka: r4(r.avg) }));
+  const wd = Object.keys(o3 || {}).length > 60 ? hs.flatMap((r) => all.filter((t) => t.c[0] === r.k).slice(0, TK_WIDE.top))
+    .map((t) => { const k = t.c.map((c) => order[c]).join("-"), o = o3[k] || 0; return { k, p: r4(t.p), o, ev: Math.round(t.p * o * 100) / 100, e: t.p * o }; })
+    .filter((z) => z.o >= TK_WIDE.odds && z.e >= TK_WIDE.ev).sort((a, b) => b.p - a.p).map(({ e, ...z }) => z) : null;   // null = オッズがまだ
+  return { wh, wd, hon: six(all), gy: six(all.filter((t) => t.c[0] === rc)), head: order[rc], kim: kim?.t || null, kp: kim ? r4(kim.p) : null, ka: kim ? r4(kim.avg) : null, up: over ? 1 : 0 };
 }
 function predictAll(code, race, bi, od, kake) {
   const base = predict(code, race, bi, od, kake, 0);
@@ -453,7 +463,7 @@ function predict(code, race, bi, od, kake, sw = 0, lean) {
     ...f2of(adj, order, od, code),
     // 同じ2連複1.5切替を中間の出目確率で(過去データで一番良かった形)
     f2x_m: f2of(adj, order, od, code, 0.5).f2x,
-    ...(!sw && !lean ? { tk: (() => { try { return tenkaiBets(code, race, order, adj, racers, ents, bi, kc); } catch (e) { console.log("tk", e.message); return null; } })() } : {}),
+    ...(!sw && !lean ? { tk: (() => { try { return tenkaiBets(code, race, order, adj, racers, ents, bi, kc, o3); } catch (e) { console.log("tk", e.message); return null; } })() } : {}),
     ...(!sw && !lean && hasOdds ? { mix: (() => { try { return mixBets(code, race, order, adj, racers, ents, o3); } catch (e) { console.log("mix", e.message); return null; } })() } : {}),
   };
 }

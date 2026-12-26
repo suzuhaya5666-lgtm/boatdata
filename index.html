@@ -1353,8 +1353,8 @@ function betsOf(pre, post, live) {
   return out;
 }
 // 展開買い目(pred.js の tenkaiBets)。「買った」を押すと、その6点を買い目メモに購入済み(1点100円)で入れ、
-// 買い目に選んだ印 sa = {tk_hon: 1, tk_gy: 1} をつける(収支タブで、選んだレースだけの成績を出すため)
-const TK_SETS = [["tk_hon", "hon", "本線"], ["tk_gy", "gy", "逆目"]];
+// 買い目に選んだ印 sa = {tk_hon: 1, tk_gy: 1, tk_wd: 1} をつける(収支タブで、選んだレースだけの成績を出すため)
+const TK_SETS = [["tk_hon", "hon", "本線"], ["tk_gy", "gy", "逆目"], ["tk_wd", "wd", "広げるなら"]];
 const tkOn = (nm) => memoLoad().some((m) => m.sa?.[nm]);
 function tkToggle(nm, ks) {
   let l = memoLoad();
@@ -1383,18 +1383,22 @@ function tkCard(slot, live, po, closed, cmb) {
   if (!tk) return "";
   const o3 = live?.["3t"] || {}, hit = po?.["3連単"] || [];
   const blk = TK_SETS.map(([nm, f, name]) => {
-    const it = tk[f] || [], on = tkOn(nm);
-    if (!it.length) return "";
+    const it = tk[f] || [], on = tkOn(nm), wide = f === "wd";
+    if (wide && !("wd" in tk)) return "";   // この買い目ができる前の予想
+    const whs = wide ? (tk.wh || []).map((h) => `<span style="white-space:nowrap">${h.b}の${esc(h.kim)} ${(h.kp * 100).toFixed(1)}%（平均 ${(h.ka * 100).toFixed(1)}%）</span>`).join("　") : "";
+    if (wide && !it.length && !on) return `<div class="tkb"><div class="tkh"><b>${name}</b><small class="cnt">${!whs ? "広げない（場の平均を上回る決まり手がない）" : !tk.wd ? "オッズが出ると買い目を出します" : "広げない（オッズに見合う目がない）"}</small></div>${whs ? `<div class="tkr cnt">${whs}</div>` : ""}</div>`;
+    if (!it.length && !on) return "";
     const p = it.reduce((a, z) => a + z.p, 0), ret = hit.filter((x) => it.some((z) => z.k === x.combo)).reduce((a, x) => a + (x.yen || 0), 0);
-    return `<div class="tkb"><div class="tkh"><b>${name}</b><small class="cnt">${f === "gy" ? `${tk.head}の頭${tk.kim ? `（${esc(tk.kim)}）` : ""}・` : ""}当たる確率${Math.round(p * 100)}%</small>
+    return `<div class="tkb"><div class="tkh"><b>${name}</b><small class="cnt">${f === "gy" ? `${tk.head}の頭${tk.kim ? `（${esc(tk.kim)}）` : ""}・` : ""}${wide ? `${it.length}点` : `当たる確率${Math.round(p * 100)}%`}</small>
         ${f === "gy" && tk.kp != null ? `<small class="cnt" style="flex-basis:100%;order:1">${tk.up ? `${esc(tk.kim)}の確率 ${(tk.kp * 100).toFixed(1)}%（場の平均 ${(tk.ka * 100).toFixed(1)}%）` : "場の平均を上回る決まり手がないので、逆目は弱めのレース"}</small>` : ""}
+        ${whs ? `<small class="cnt" style="flex-basis:100%;order:1">${whs}</small>` : ""}
         <button class="pill2 ${on ? "on" : ""}" data-tk="${nm}" ${closed && !on ? "disabled" : ""}>${on ? "買った（取消）" : closed ? "締切" : "買った"}</button></div>
-      <div class="tkg">${it.map((z) => `<div class="${hit.some((x) => x.combo === z.k) ? "tkhit" : ""}">${cmb(z.k)}<small class="cnt">${o3[z.k] ? `${o3[z.k]}倍` : ""}</small></div>`).join("")}</div>
+      <div class="tkg">${it.map((z) => `<div class="${hit.some((x) => x.combo === z.k) ? "tkhit" : ""}">${cmb(z.k)}<small class="cnt">${wide ? `${z.o}倍${z.o > 100 ? " <b style='white-space:nowrap'>大穴</b>" : ""}` : o3[z.k] ? `${o3[z.k]}倍` : ""}</small></div>`).join("")}</div>
       ${po ? `<div class="tkr">払戻 ${ret ? `<b class="plus">${ret.toLocaleString()}円</b>` : "0円"} <small class="cnt">（${it.length * 100}円）</small></div>` : ""}</div>`;
   }).join("");
   return `<div class="card"><h2>展開買い目</h2>
     <div class="meta"><span>${src === slot.post ? "展示後の予想" : "展示前の予想（展示が出ると作り直します）"}</span></div>${blk}
-    <div class="note">出目確率タブの「決まり手から組む」と同じ計算の3連単です（2026/12/27から）。オッズは使わず、毎レース出します。本線は確率の高い6点、逆目は、1コース以外の決まり手のうち、場の平均を一番大きく上回っているものの艇を頭にした6点。平均を上回る決まり手がないレースは1着率が一番高い艇を頭にしますが、過去データの回収は56%と低めです。買い目は締切の時点で固定するので、手で入れた補正や、ほかの寄せ方を選んだ出目確率とは違うことがあります。過去データ（29,094レースを毎レース購入）は、本線が的中41.8%・回収82.7%、逆目が的中13.1%・回収78.0%です。「買った」を押すと、その6点が買い目メモに購入済み（1点100円）で入り、選んだレースだけの成績が収支タブに出ます。締切後は押せません。</div></div>`;
+    <div class="note">出目確率タブの「決まり手から組む」と同じ計算の3連単です（2026/12/27から）。本線と逆目はオッズを使わず、毎レース出します。本線は確率の高い6点、逆目は、1コース以外の決まり手のうち、場の平均を一番大きく上回っているものの艇を頭にした6点。平均を上回る決まり手がないレースは1着率が一番高い艇を頭にしますが、過去データの回収は56%と低めです。買い目は締切の時点で固定するので、手で入れた補正や、ほかの寄せ方を選んだ出目確率とは違うことがあります。過去データ（29,094レースを毎レース購入）は、本線が的中41.8%・回収82.7%、逆目が的中13.1%・回収78.0%です。<br>「広げるなら」は、決まり手が場の平均を上回る艇を2艇まで頭にして、それぞれ確率の高い6点の中から、期待値（確率×オッズ）1.3以上・20倍以上の目だけを出します。オッズが動くと締切まで変わります。100倍を超える目には「大穴」と付きます。過去データ（最終オッズ）は的中3.3%・回収104.6%ですが、誤差が±9と大きく、後半は91%でした。逆目と同じ目が入ることがあり、両方の「買った」を押すとその目は200円になります。<br>「買った」を押すと、その買い目が買い目メモに購入済み（1点100円）で入り、選んだレースだけの成績が収支タブに出ます。締切後は押せません。</div></div>`;
 }
 let betTimer = null;
 async function drawBetTab(v, race, silent) {
@@ -4926,7 +4930,7 @@ const ST_GROUPS = [
   ["穴", ["ana", "ana12", "ana12_f5", "ana12x"]],
   ["軸流し", ["axev", "axev_h", "axev_ua", "axr_b", "gp_tr"]],
   ["市場オッズと混ぜる", ["bl2", "bl10", "mix13", "mix14"]],
-  ["展開", ["tk_hon", "tk_gy"]]];
+  ["展開", ["tk_hon", "tk_gy", "tk_w1", "tk_w2"]]];
 const ST_MIN = 100;   // 回収率順で、これより少ないレース数の買い方は下に分ける
 // strategies: pnl.json の一覧、sums: {キー: [投資, 払戻, 的中, レース数]}、past: 過去データの検証(同じ形、なければ null)
 function stratPicker(strategies, sums, past, day) {
