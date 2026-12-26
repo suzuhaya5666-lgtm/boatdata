@@ -337,8 +337,21 @@
   #modal { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 20; display: flex; align-items: flex-end; justify-content: center; }
   /* ---- 収支タブ */
   .bsrc { margin: 0 0 8px; }
+  .sp > summary, .spg > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px; min-height: 44px; }
+  .sp > summary::-webkit-details-marker, .spg > summary::-webkit-details-marker { display: none; }
+  .sp > summary > span:first-child { flex: 1; min-width: 0; } .sp > summary b { font-size: 17px; }
+  .sp .spc { color: var(--accent); font-weight: 700; font-size: 14px; white-space: nowrap; }
+  .sp .spc::after { content: "変更する"; } .sp[open] > summary .spc::after { content: "閉じる"; }
+  .spg { border-top: 1px solid var(--line); } .spg > summary { font-weight: 700; }
+  .spg > summary::before { content: ""; width: 7px; height: 7px; border-right: 2px solid var(--sub); border-bottom: 2px solid var(--sub); transform: rotate(-45deg); margin: 0 3px; flex: none; }
+  .spg[open] > summary::before { transform: rotate(45deg); }
+  .spg > summary small { margin-left: auto; font-weight: 400; }
+  .sprow { display: grid; grid-template-columns: minmax(0, 1fr) 56px 88px; gap: 6px; align-items: center; width: 100%; min-height: 48px; padding: 6px 8px; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none; color: inherit; font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+  button.sprow.on { background: #eef4ff; color: var(--text, #1c2733); border-color: var(--line); font-weight: 700; } .sprow > span + span { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .sprow small { display: block; font-weight: 400; }
+  .sphd { padding: 10px 8px 4px; font-size: 13px; color: var(--sub); border-top: 1px solid var(--line); }
   .bsum .brow { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-  .bsum .brow > span:last-child { text-align: right; }
+  .bsum .brow > span:last-child { text-align: right; margin-left: auto; }
   .bsum .blab { font-weight: 700; display: flex; align-items: center; gap: 6px; }
   .bsum b { font-size: 17px; } .bsum b.bbig { font-size: 22px; } .bsum .bpar { font-size: 14px; } .bsum small.cnt { display: block; }
   .bsel { font: inherit; font-weight: 700; padding: 4px 6px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--accent); }
@@ -360,8 +373,6 @@
   .tkg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; margin-top: 6px; } .tkg > div { display: flex; align-items: center; gap: 3px; padding: 3px 4px; border-radius: 6px; } .tkg small { margin-left: 4px; } .tkg .tkhit { background: #fff4e6; } .tkr { margin-top: 6px; font-size: 13px; }
   tr.srow { cursor: pointer; }
   tr.srow:active td { background: #eef4ff; }
-  table.bdt tr[data-dst], table.bcmp tr[data-bst] { cursor: pointer; }
-  table.bcmp th { font-size: 12px; text-align: center; } table.bcmp td.name { white-space: normal; min-width: 96px; }
   table.brt tr.bvh td { background: #eef2f7; font-weight: 800; padding: 5px 8px; }
   table.brt td.bks { white-space: normal; min-width: 120px; line-height: 1.6; }
   .bk { display: inline-block; font-size: 12px; font-variant-numeric: tabular-nums; margin: 0 6px 0 0; color: var(--sub); }
@@ -4905,6 +4916,48 @@ async function userRaces() {
   }));
 }
 
+// 買い方の選択(集計用予想)。買い方が30以上あるので、普段は選んでいる1つだけ出し、開くと種類ごとに折りたたんで出す。
+// ここに無い新しい買い方は「その他」に入る
+const ST_GROUPS = [
+  ["本命・2連単", ["post_hon", "post_ex1", "bal", "ex", "ex_sw", "ex1_c", "ex1_g"]],
+  ["1位固定", ["ex3_10sw", "ex3_20", "ex3_c", "ex3_10sw_ev", "ex3_20_ev"]],
+  ["2連複・3連複", ["f2ex", "f2x", "f2x_m", "f2x_c", "f2x_m_c", "f3x"]],
+  ["穴", ["ana", "ana12", "ana12_f5", "ana12x"]],
+  ["軸流し", ["axev", "axev_h", "axev_ua", "axr_b", "gp_tr"]],
+  ["市場オッズと混ぜる", ["bl2", "bl10", "mix13", "mix14"]],
+  ["展開", ["tk_hon", "tk_gy"]]];
+const ST_MIN = 100;   // 回収率順で、これより少ないレース数の買い方は下に分ける
+// strategies: pnl.json の一覧、sums: {キー: [投資, 払戻, 的中, レース数]}、past: 過去データの検証(同じ形、なければ null)
+function stratPicker(strategies, sums, past, day) {
+  const name = Object.fromEntries(strategies.map((x) => [x[0], x[1]]));
+  const has = (k) => name[k] && (day ? sums[k]?.[3] : true);
+  const rate = (a) => (a && a[0] ? a[1] / a[0] * 100 : null), pc = (v) => (v == null ? "-" : `${Math.round(v)}%`);
+  const row = (k) => {
+    const a = sums[k] || [0, 0, 0, 0], v = rate(a), b = past?.[k];
+    return `<button class="sprow ${k === BT.strat ? "on" : ""}" data-st="${k}"><span>${esc(name[k])}<small class="cnt">的中 ${a[2]}/${a[3]}R${b && b[3] ? `・過去${pc(rate(b))}` : ""}</small></span>
+      <span class="${v >= 100 ? "plus" : ""}">${pc(v)}</span><span class="${pmc(a[1] - a[0])}">${a[3] ? yenT(a[1] - a[0]) : "-"}</span></button>`;
+  };
+  const known = new Set(ST_GROUPS.flatMap((g) => g[1]));
+  const groups = [...ST_GROUPS, ["その他", strategies.map((x) => x[0]).filter((k) => !known.has(k))]].map(([t, ks]) => [t, ks.filter(has)]).filter(([, ks]) => ks.length);
+  let list;
+  if (BT.sort === "rate") {
+    const ks = groups.flatMap((g) => g[1]).sort((a, b) => (rate(sums[b]) ?? -1) - (rate(sums[a]) ?? -1));
+    const min = day ? 0 : ST_MIN, few = ks.filter((k) => (sums[k]?.[3] || 0) < min);
+    list = ks.filter((k) => !few.includes(k)).map(row).join("") + (few.length ? `<div class="sphd">${min}レース未満（まだ参考程度）</div>${few.map(row).join("")}` : "");
+  } else {
+    list = groups.map(([t, ks]) => `<details class="spg" ${ks.includes(BT.strat) ? "open" : ""}><summary>${t}<small class="cnt">${ks.length}種類</small></summary>${ks.map(row).join("")}</details>`).join("");
+  }
+  return `<details class="card sp" ${BT.spOpen ? "open" : ""}><summary><span><small class="cnt">買い方</small><br><b>${esc(name[BT.strat] || "")}</b></span><span class="spc"></span></summary>
+    <div class="seg">${[["group", "種類別"], ["rate", "回収率順"]].map(([k, t]) => `<button class="pill2 ${(BT.sort || "group") === k ? "on" : ""}" data-ssort="${k}">${t}</button>`).join("")}</div>
+    <div class="note keep">右の数字は回収率と収支（${day ? "この日" : "全期間の実績"}）。${day ? "" : "「過去」は過去データで検証した回収率。"}押すと切り替わります。</div>${list}</details>`;
+}
+function bindPicker(box, redraw) {
+  box.querySelectorAll("[data-st]").forEach((b) => b.onclick = () => { BT.strat = b.dataset.st; BT.spOpen = false; redraw(); });
+  box.querySelectorAll("[data-ssort]").forEach((b) => b.onclick = () => { BT.sort = b.dataset.ssort; BT.spOpen = true; redraw(); });
+  const d = box.querySelector(".sp");
+  if (d) d.ontoggle = () => { BT.spOpen = d.open; };
+}
+
 async function renderBets() {
   const box = $("view-bets");
   box.innerHTML = '<div class="empty">読み込み中…</div>';
@@ -4943,17 +4996,32 @@ async function renderBets() {
   };
   const sel = (id, opts, v) => `<select id="${id}" class="bsel">${opts.map(([k, t]) => `<option value="${k}" ${String(k) === String(v) ? "selected" : ""}>${t}</option>`).join("")}</select>`;
 
+  // 集計用予想: 買い方の選択と、選んだ買い方の過去データの成績
+  let pick = "", past = "";
+  if (!user && pnl) {
+    const bt = await cached("data/model/backtest.json"), btv = bt?.venues?.[BT.scope] || null, real = {};
+    Object.values(pnl.days).forEach((vs) => Object.entries(vs).forEach(([code, x]) => {
+      if (BT.scope !== "all" && code !== BT.scope) return;
+      Object.entries(x.sum).forEach(([k, v]) => { const a = real[k] = real[k] || [0, 0, 0, 0]; v.forEach((y, i) => { a[i] += y; }); });
+    }));
+    if (state.tab !== "bets") return;
+    const b = btv?.[BT.strat];
+    pick = stratPicker(pnl.strategies, real, btv);
+    past = `${b && b[3] ? `<div class="brow"><span class="blab">過去データ</span><span><b class="bpar ${b[1] >= b[0] ? "plus" : ""}">回収率 ${(b[1] / b[0] * 100).toFixed(1)}%</b>
+        <small class="cnt">的中 ${(b[2] / b[3] * 100).toFixed(1)}%・${b[3].toLocaleString()}レース</small></span></div>` : ""}
+      <details class="note keep"><summary>この買い方と数字の説明</summary>${esc(pnl.strategies.find((s) => s[0] === BT.strat)?.[2] || "")}。1点100円が基本で、対象のレースを全部買った場合の収支です。${b && b[3] ? `<br>過去データ: ${esc(bt.from)}〜${esc(bt.to)} のレース（予想の学習に使っていない期間・最終オッズがあるレース・枠なりのみ）で、今の予想と同じ選び方で毎レース1点100円買った場合。オッズは締切後の最終オッズなので、期待値やオッズで選ぶ買い方（バランス・2連単期待値・穴・穴12点・切替）は実際より少し良く出ます。節間成績・「予想の寄せ方」の補正は入っていません。` : ""}</details>`;
+  }
+
   const head = `
     <div class="htabs bsrc">${[["user", "ユーザー"], ["pred", "集計用予想"]].map(([k, t]) => `<button data-bsrc="${k}" class="${BT.src === k ? "on" : ""}">${t}</button>`).join("")}</div>
-    ${!user && pnl ? `<div class="seg">${pnl.strategies.map(([k, t]) => `<button class="pill2 ${BT.strat === k ? "on" : ""}" data-bst="${k}">${esc(t)}</button>`).join("")}</div>
-      <div class="note keep">${esc(pnl.strategies.find((s) => s[0] === BT.strat)?.[2] || "")}。1点100円で、毎レース買った場合。</div>` : ""}`;
+    ${pick}`;
   const summary = `
     <div class="card bsum">
-      <div class="brow"><span class="blab">総合</span><span>${money(tot, true)}</span></div>
+      <div class="brow"><span class="blab">${user ? "総合" : sel("bscope", [["all", "全場"], ...venues.map((c) => [c, esc(vname(c))])], BT.scope)}</span><span>${money(tot, true)}</span></div>
       <div class="brow"><span class="blab">年間 ${sel("byear", years.map((y) => [y, `${y}年`]), BT.year)}</span><span>${money(yr)}</span></div>
       <div class="brow"><span class="blab">月間 ${sel("bmonth", Array.from({ length: 12 }, (_, i) => [i + 1, `${i + 1}月`]), BT.month)}</span><span>${money(mo)}</span></div>
       <button class="pill2 bvbtn" id="bvenue">場ごと収支 ▶</button>
-      ${user ? `<div class="note keep">（ ）の中は「購入」の印をつけた買い目だけの収支。印は買い目メモでつけられます。${pend ? `<br>結果待ちのメモが ${pend} レースあります（集計に入っていません）。` : ""}</div>` : ""}
+      ${user ? `<div class="note keep">（ ）の中は「購入」の印をつけた買い目だけの収支。印は買い目メモでつけられます。${pend ? `<br>結果待ちのメモが ${pend} レースあります（集計に入っていません）。` : ""}</div>` : past}
     </div>`;
 
   // カレンダー
@@ -4974,7 +5042,7 @@ async function renderBets() {
   }
   const cal = `
     <div class="card">
-      <div class="seg">${[["all", "総合"], ...venues.map((c) => [c, vname(c)])].map(([k, t]) => `<button class="pill2 ${BT.scope === k ? "on" : ""}" data-bsc="${k}">${esc(t)}</button>`).join("")}</div>
+      ${user ? `<div class="seg">${[["all", "総合"], ...venues.map((c) => [c, vname(c)])].map(([k, t]) => `<button class="pill2 ${BT.scope === k ? "on" : ""}" data-bsc="${k}">${esc(t)}</button>`).join("")}</div>` : ""}
       <div class="datenav bmnav"><button class="pill" id="bprev">◀</button><div class="label">${BT.year}年${BT.month}月</div><button class="pill" id="bnext">▶</button></div>
       <div class="bcal">${WD.map((w, i) => `<div class="bwd ${i === 0 ? "sun" : i === 6 ? "sat" : ""}">${w}</div>`).join("")}${cells}</div>
       <div class="note keep">日付を押すと、その日のレースごとの収支が出ます。</div>
@@ -4999,26 +5067,6 @@ async function renderBets() {
       <div class="note keep">選んだレースは、検証買目タブの「買った」を押したレース。1点100円でそろえています。レース数が少ないうちは、差は偶然で大きく動きます。</div></div>` : "";
   })() : "";
   const empty = !rows.length ? `<div class="card cnt">${user ? "まだ結果の出た買い目メモがありません。オッズタブでオッズを押すと、買い目メモに入ります。" : "まだ集計できる予想がありません。"}</div>` : "";
-  // 買い方の比較: 過去データでの検証(backtest.json) と 集計用予想の実績(全期間)
-  let cmp = "";
-  if (!user && pnl) {
-    const bt = await cached("data/model/backtest.json");
-    const btv = bt?.venues?.[BT.scope] || null;
-    const real = {};
-    Object.entries(pnl.days).forEach(([, vs]) => Object.entries(vs).forEach(([code, x]) => {
-      if (BT.scope !== "all" && code !== BT.scope) return;
-      Object.entries(x.sum).forEach(([k, v]) => { const a = real[k] = real[k] || [0, 0, 0, 0]; v.forEach((y, i) => { a[i] += y; }); });
-    }));
-    const cell = (v) => v && v[3] ? `<td class="y">${(v[2] / v[3] * 100).toFixed(1)}%</td><td class="y ${v[1] >= v[0] ? "plus" : ""}">${(v[1] / v[0] * 100).toFixed(1)}%</td>` : '<td class="y cnt">-</td><td class="y cnt">-</td>';
-    const trs = pnl.strategies.map(([k, t]) => {
-      const b = btv?.[k], r = real[k];
-      return `<tr class="${k === BT.strat ? "own" : ""}" data-bst="${k}"><td class="name">${esc(t)}<br><small class="cnt">検証 ${b ? b[3].toLocaleString() : 0}R・実績 ${r ? r[3] : 0}R</small></td>${cell(b)}${cell(r)}</tr>`;
-    }).join("");
-    cmp = `<div class="card"><h2 style="font-size:16px">買い方の比較 <small class="cnt">${BT.scope === "all" ? "総合" : esc(vname(BT.scope))}</small></h2>
-      <div class="tbl"><table class="cmp bdt bcmp"><thead><tr><th rowspan="2">買い方</th><th colspan="2">過去データで検証</th><th colspan="2">実績（集計用予想）</th></tr>
-        <tr><th>的中率</th><th>回収率</th><th>的中率</th><th>回収率</th></tr></thead><tbody>${trs}</tbody></table></div>
-      <div class="note keep">${bt ? `検証: ${esc(bt.from)}〜${esc(bt.to)} のレース（予想の学習に使っていない期間・最終オッズがあるレース・枠なりのみ）で、今の予想と同じ選び方で毎レース1点100円買った場合。オッズは締切後の最終オッズなので、期待値やオッズで選ぶ買い方（バランス・2連単期待値・穴・穴12点・切替）は実際より少し良く出ます。節間成績・「予想の寄せ方」の補正は入っていません。` : "検証データがまだありません。"}<br>実績: 保存した予想を結果と照らした全期間の数字。的中率は、買ったレースのうち当たったレースの割合。行を押すと、その買い方に切り替わります。</div></div>`;
-  }
   // 手で入れる買い目(全24場。このサイトで出していない場も)。買い目メモと同じ所に保存し、結果が出たら同じように照らす
   const manual = user ? (() => {
     const mf = BT.mform || (BT.mform = { date: now, code: "01", no: 1, t: "3t" });
@@ -5040,7 +5088,7 @@ async function renderBets() {
         <div class="note keep">結果待ちの買い目（買い目メモで入れた分も含む）。</div>` : ""}
     </div>`;
   })() : "";
-  box.innerHTML = head + manual + empty + summary + tkSum + cal + cmp;
+  box.innerHTML = head + manual + empty + summary + tkSum + cal;
   if (user) {
     const mf = BT.mform, msg = (t) => { const el = $("mfmsg"); if (el) el.textContent = t; };
     ["mfdate", "mfcode", "mfno", "mft"].forEach((id) => $(id).onchange = (e) => { const k = { mfdate: "date", mfcode: "code", mfno: "no", mft: "t" }[id]; mf[k] = id === "mfno" ? Number(e.target.value) : e.target.value; });
@@ -5072,8 +5120,9 @@ async function renderBets() {
     };
   }
 
-  box.querySelectorAll("[data-bsrc]").forEach((b) => b.onclick = () => { BT.src = b.dataset.bsrc; renderBets(); });
-  box.querySelectorAll("[data-bst]").forEach((b) => b.onclick = () => { BT.strat = b.dataset.bst; renderBets(); });
+  box.querySelectorAll("[data-bsrc]").forEach((b) => b.onclick = () => { BT.src = b.dataset.bsrc; BT.spOpen = false; renderBets(); });
+  bindPicker(box, renderBets);
+  if ($("bscope")) $("bscope").onchange = (e) => { BT.scope = e.target.value; renderBets(); };
   box.querySelectorAll("[data-bsc]").forEach((b) => b.onclick = () => { BT.scope = b.dataset.bsc; renderBets(); });
   $("byear").onchange = (e) => { BT.year = Number(e.target.value); renderBets(); };
   $("bmonth").onchange = (e) => { BT.month = Number(e.target.value); renderBets(); };
@@ -5081,7 +5130,7 @@ async function renderBets() {
   $("bprev").onclick = () => shift(-1);
   $("bnext").onclick = () => shift(1);
   $("bvenue").onclick = () => openVenuePnl(rows, user);
-  box.querySelectorAll("[data-bday]").forEach((c) => c.onclick = () => openDayPnl(c.dataset.bday, user, races, pnl));
+  box.querySelectorAll("[data-bday]").forEach((c) => c.onclick = () => { BT.spOpen = false; openDayPnl(c.dataset.bday, user, races, pnl); });
 }
 
 function openVenuePnl(rows, user) {
@@ -5143,8 +5192,6 @@ function openDayPnl(date, user, races, pnl) {
       const a = vs.reduce((s, [, x]) => { const v = x.sum[k]; return v ? s.map((y, i) => y + v[i]) : s; }, [0, 0, 0, 0]);
       return [k, a];
     }).filter(([, a]) => a[3]);
-    const all = sums.map(([k, [inv, ret, hit, n]]) => `<tr class="${k === BT.strat ? "own" : ""}" data-dst="${k}"><td class="name">${esc(name[k])}</td>
-      <td class="y">${hit}/${n}</td><td class="y">${inv ? Math.round(ret / inv * 100) : "-"}%</td><td class="y"><span class="${pmc(ret - inv)}">${yenT(ret - inv)}</span></td></tr>`).join("");
     const is2 = /2連単/.test(name[BT.strat] || "");  // 2連単の買い方は、2連単の配当も添える
     const rr = vs.map(([c, x]) => (BT.dscope === "all" ? `<tr class="bvh"><td colspan="4">${esc(vname(c))}</td></tr>` : "") +
       Object.entries(x.races).sort((a, b) => a[0] - b[0]).map(([no, r]) => {
@@ -5155,10 +5202,7 @@ function openDayPnl(date, user, races, pnl) {
           <td class="bks">${buys}</td>
           <td class="y">${b ? `<span class="${pmc(b[1] - b[0])}">${yenN(b[1] - b[0])}</span>${b[1] > 0 ? `<br><small class="cnt">払戻 ${b[1].toLocaleString()}</small>` : ""}` : "-"}</td></tr>`;
       }).join("")).join("");
-    html = `<div class="card"><h2 style="font-size:15px">買い方ごとの収支</h2>
-        <div class="tbl"><table class="cmp bdt"><thead><tr><th>買い方</th><th>的中</th><th>回収率</th><th>収支</th></tr></thead><tbody>${all}</tbody></table></div>
-        <div class="note keep">行を押しても買い方を選べます。</div></div>
-      <div class="seg">${pnl.strategies.filter(([k]) => sums.some(([s]) => s === k)).map(([k, t]) => `<button class="pill2 ${BT.strat === k ? "on" : ""}" data-dst="${k}">${esc(t)}</button>`).join("")}</div>
+    html = `${stratPicker(pnl.strategies, Object.fromEntries(sums), null, true)}
       <div class="card"><h2 style="font-size:15px">レース結果と買い目 <small class="cnt">${esc(name[BT.strat] || "")}</small></h2>
         <div class="tbl"><table class="cmp bdt brt"><thead><tr><th>R</th><th>結果</th><th>買い目</th><th>収支</th></tr></thead><tbody>${rr}</tbody></table></div>
         <div class="note keep">緑の買い目が的中。1点100円（切替で2連単にしたときは、その金額）。</div></div>`;
@@ -5170,7 +5214,7 @@ function openDayPnl(date, user, races, pnl) {
   $("sheet").scrollTop = top;
   $("mclose").onclick = () => { BT.dscope = null; closeModal(); renderBets(); };
   $("sheet").querySelectorAll("[data-dsc]").forEach((b) => b.onclick = () => { BT.dscope = b.dataset.dsc; openDayPnl(date, user, races, pnl); });
-  $("sheet").querySelectorAll("[data-dst]").forEach((b) => b.onclick = () => { BT.strat = b.dataset.dst; openDayPnl(date, user, races, pnl); });
+  bindPicker($("sheet"), () => openDayPnl(date, user, races, pnl));
 }
 
 // ---------------------------------------------------------------- 解析ノート
