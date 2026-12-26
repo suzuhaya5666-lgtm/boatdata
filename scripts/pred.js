@@ -30,7 +30,9 @@ const NAMES = ["ZERO", "CLS_NUM", "demeQ", "demeAdjust", "featGroups", "defaultM
   // 攻め手予想(自動、表示と振り返り用。出目には入れない)
   "atkX", "attackPredict", "modelFor",
   // 市場のオッズに予想と材料を足した見込み(mixBets)で使う
-  "KUSE_W", "KUSE_W_SG", "raceSG", "kuseOf", "kuseTri", "NIGE_MU", "nigeOf", "NOKO_CUT", "kimBuildTri", "KIM_B3", "kimPredict", "KIM_OTH_SC", "kimAlign"];
+  "KUSE_W", "KUSE_W_SG", "raceSG", "kuseOf", "kuseTri", "NIGE_MU", "nigeOf", "NOKO_CUT", "kimBuildTri", "KIM_B3", "kimPredict", "KIM_OTH_SC", "kimAlign",
+  // 展開買い目(画面の「決まり手から組む」と同じ計算)
+  "KABE", "kabeOf", "kabeTri", "kabeKim", "slitApply", "sdPredict", "sdKey", "sdTri", "nokoOf", "NIGE_W", "nigeTri"];
 const src = NAMES.map(pick).join("\n");
 var state = {};
 eval(src.replace(/^const /gm, "var "));
@@ -355,15 +357,26 @@ function mixBets(code, race, order, adj, racers, ents, o3) {
 }
 // 展開買い目(オッズは使わない。毎レース出す): 決まり手から組んだ3連単(kimBuildTri)で、
 //   hon 本線 = 確率の高い6点 / gy 逆目 = 1コース以外で1着率が一番高い艇を頭にした6点。目展示でインが怪しいと見た時に選ぶ
-// 検証(2025/10〜2026/12・枠なり、前半で並びの比を決めて後半10,975Rで確認、毎レース6点):
-//   本線 的中43.6%・回収82.6%(決まり手を入れない上位6点は42.8%・82.5%)、逆目 的中13.8%・回収77.5%・的中配当の中央値2,330円
-function tenkaiBets(code, order, adj, racers, ents, kc) {
+// 検証(2025/10〜2026/12・10場 29,094R、選手成績は毎月その時点まで、毎レース6点。節間成績なし): 本線 的中41.6→41.8%・回収81.7→82.7%(差 前半+1.1・後半+0.8、±0.7)、
+//   逆目 的中13.3%・回収76.7→75.4%(差は誤差 ±1.1 と同じくらい)。本線と逆目をレースごとに自動で切り替えても、本線だけより良くならない
+// 2026/12/27: 出目確率タブの「決まり手から組む」と同じ計算にそろえた(正確性重視の1着・内の壁・自動スリット・スロー/ダッシュ・残し率・展示のクセ・逃げ/逃げ以外の成績。
+//   手で入れた補正は入らない)。それまでは補正の入らない出目から組んでいて、画面の上位6点と違っていた
+function kimScreenTri(code, race, order, adj, racers, ents, bi, kc) {
+  const kb = kabeOf(racers, order), slitTab = J("data/model/slit_table.json"), slitW = slitWarnOf(J("data/model/slit_warn.json"), order, racers, ents, bi);
+  const sdP = sdPredict(ATK_MODEL, model, adj.Z, order, racers, code, ents, bi), sdK = sdKey(slitTab, null, slitW, "kim", false);
+  const tri = sdTri(slitApply(kabeTri(kakeTri(demeTri(adj.q, model, "acc"), kc), kb), slitTab, order, racers, model, null, slitW, "kim"), ATK_MODEL, sdP, sdK);
+  const pr = kabeKim(kimPredict(KIM_MODEL, model, adj.Z, order, racers, ents[order[3]]?.class), kb);
+  if (!pr) return null;
+  const kp = kimAlign(pr, tri);
+  const all = kimBuildTri(tri, demeTri(adj.q, model, "0"), kp, KIM_TRI, nokoOf(racers, order));
+  return { kp, all: nigeTri(kuseTri(all, kuseOf(racers, order), "kim", raceSG({ ...race, _v: code }, model.female)), nigeOf(racers, order), "kim") };
+}
+function tenkaiBets(code, race, order, adj, racers, ents, bi, kc) {
   if (!KIM_TRI || !KIM_MODEL) return null;
   state.venue = code;
-  const raw = demeTri(adj.q, model, "0"), tri = kakeTri(raw, kc);
-  const kp = kimAlign(kimPredict(KIM_MODEL, model, adj.Z, order, racers, ents[order[3]]?.class), tri);
-  if (!kp) return null;
-  const all = kimBuildTri(tri, raw, kp, KIM_TRI, null);
+  const r = kimScreenTri(code, race, order, adj, racers, ents, bi, kc);
+  if (!r) return null;
+  const { kp, all } = r;
   const win = [0, 0, 0, 0, 0, 0, 0];
   all.forEach((t) => { win[t.c[0]] += t.p; });
   const rc = [2, 3, 4, 5, 6].reduce((a, c) => (win[c] > win[a] ? c : a), 2);
@@ -436,7 +449,7 @@ function predict(code, race, bi, od, kake, sw = 0, lean) {
     ...f2of(adj, order, od, code),
     // 同じ2連複1.5切替を中間の出目確率で(過去データで一番良かった形)
     f2x_m: f2of(adj, order, od, code, 0.5).f2x,
-    ...(!sw && !lean ? { tk: (() => { try { return tenkaiBets(code, order, adj, racers, ents, kc); } catch (e) { console.log("tk", e.message); return null; } })() } : {}),
+    ...(!sw && !lean ? { tk: (() => { try { return tenkaiBets(code, race, order, adj, racers, ents, bi, kc); } catch (e) { console.log("tk", e.message); return null; } })() } : {}),
     ...(!sw && !lean && hasOdds ? { mix: (() => { try { return mixBets(code, race, order, adj, racers, ents, o3); } catch (e) { console.log("mix", e.message); return null; } })() } : {}),
   };
 }
