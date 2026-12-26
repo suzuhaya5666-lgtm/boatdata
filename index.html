@@ -1387,13 +1387,14 @@ function tkCard(slot, live, po, closed, cmb) {
     if (!it.length) return "";
     const p = it.reduce((a, z) => a + z.p, 0), ret = hit.filter((x) => it.some((z) => z.k === x.combo)).reduce((a, x) => a + (x.yen || 0), 0);
     return `<div class="tkb"><div class="tkh"><b>${name}</b><small class="cnt">${f === "gy" ? `${tk.head}の頭${tk.kim ? `（${esc(tk.kim)}）` : ""}・` : ""}当たる確率${Math.round(p * 100)}%</small>
+        ${f === "gy" && tk.kp != null ? `<small class="cnt" style="flex-basis:100%;order:1">${tk.up ? `${esc(tk.kim)}の確率 ${(tk.kp * 100).toFixed(1)}%（場の平均 ${(tk.ka * 100).toFixed(1)}%）` : "場の平均を上回る決まり手がないので、逆目は弱めのレース"}</small>` : ""}
         <button class="pill2 ${on ? "on" : ""}" data-tk="${nm}" ${closed && !on ? "disabled" : ""}>${on ? "買った（取消）" : closed ? "締切" : "買った"}</button></div>
       <div class="tkg">${it.map((z) => `<div class="${hit.some((x) => x.combo === z.k) ? "tkhit" : ""}">${cmb(z.k)}<small class="cnt">${o3[z.k] ? `${o3[z.k]}倍` : ""}</small></div>`).join("")}</div>
       ${po ? `<div class="tkr">払戻 ${ret ? `<b class="plus">${ret.toLocaleString()}円</b>` : "0円"} <small class="cnt">（${it.length * 100}円）</small></div>` : ""}</div>`;
   }).join("");
   return `<div class="card"><h2>展開買い目</h2>
     <div class="meta"><span>${src === slot.post ? "展示後の予想" : "展示前の予想（展示が出ると作り直します）"}</span></div>${blk}
-    <div class="note">出目確率タブの「決まり手から組む」と同じ計算の3連単です（2026/12/27から）。オッズは使わず、毎レース出します。本線は確率の高い6点、逆目は1コース以外で1着率が一番高い艇を頭にした6点。買い目は締切の時点で固定するので、手で入れた補正や、ほかの寄せ方を選んだ出目確率とは違うことがあります。過去データ（29,094レースを毎レース購入）は、本線が的中41.8%・回収82.7%、逆目が的中13.3%・回収75.4%です。「買った」を押すと、その6点が買い目メモに購入済み（1点100円）で入り、選んだレースだけの成績が収支タブに出ます。締切後は押せません。</div></div>`;
+    <div class="note">出目確率タブの「決まり手から組む」と同じ計算の3連単です（2026/12/27から）。オッズは使わず、毎レース出します。本線は確率の高い6点、逆目は、1コース以外の決まり手のうち、場の平均を一番大きく上回っているものの艇を頭にした6点。平均を上回る決まり手がないレースは1着率が一番高い艇を頭にしますが、過去データの回収は56%と低めです。買い目は締切の時点で固定するので、手で入れた補正や、ほかの寄せ方を選んだ出目確率とは違うことがあります。過去データ（29,094レースを毎レース購入）は、本線が的中41.8%・回収82.7%、逆目が的中13.1%・回収78.0%です。「買った」を押すと、その6点が買い目メモに購入済み（1点100円）で入り、選んだレースだけの成績が収支タブに出ます。締切後は押せません。</div></div>`;
 }
 let betTimer = null;
 async function drawBetTab(v, race, silent) {

@@ -356,9 +356,10 @@ function mixBets(code, race, order, adj, racers, ents, o3) {
   return { r13: pick(1.3, 20), r14: pick(1.4, 50), top: all.sort((a, b) => b.p - a.p).slice(0, 10) };
 }
 // 展開買い目(オッズは使わない。毎レース出す): 決まり手から組んだ3連単(kimBuildTri)で、
-//   hon 本線 = 確率の高い6点 / gy 逆目 = 1コース以外で1着率が一番高い艇を頭にした6点。目展示でインが怪しいと見た時に選ぶ
+//   hon 本線 = 確率の高い6点 / gy 逆目 = 予想決まり手が場の平均を一番上回る艇(1コース以外)を頭にした6点。目展示でインが怪しいと見た時に選ぶ
 // 検証(2025/10〜2026/12・10場 29,094R、選手成績は毎月その時点まで、毎レース6点。節間成績なし): 本線 的中41.6→41.8%・回収81.7→82.7%(差 前半+1.1・後半+0.8、±0.7)、
 //   逆目 的中13.3%・回収76.7→75.4%(差は誤差 ±1.1 と同じくらい)。本線と逆目をレースごとに自動で切り替えても、本線だけより良くならない
+//   逆目の頭を「1着率が一番高い艇」から今の選び方に: 的中13.3→13.1%・回収75.4→78.0%(差 前半+3.6・後半+1.7、全体 +2.6±1.2)。上回る決まり手がない13%のレースは 的中4.5%・回収56%
 // 2026/12/27: 出目確率タブの「決まり手から組む」と同じ計算にそろえた(正確性重視の1着・内の壁・自動スリット・スロー/ダッシュ・残し率・展示のクセ・逃げ/逃げ以外の成績。
 //   手で入れた補正は入らない)。それまでは補正の入らない出目から組んでいて、画面の上位6点と違っていた
 function kimScreenTri(code, race, order, adj, racers, ents, bi, kc) {
@@ -379,11 +380,14 @@ function tenkaiBets(code, race, order, adj, racers, ents, bi, kc) {
   const { kp, all } = r;
   const win = [0, 0, 0, 0, 0, 0, 0];
   all.forEach((t) => { win[t.c[0]] += t.p; });
-  const rc = [2, 3, 4, 5, 6].reduce((a, c) => (win[c] > win[a] ? c : a), 2);
-  const kim = kp.filter((r) => r.k === rc && r.p > 0).sort((a, b) => b.p - a.p)[0];
+  // 逆目の頭(2026/12/27〜): 予想決まり手(1コース以外)が場の平均を一番大きく上回るコース。上回る決まり手がなければ、1着率が一番高いコース(up: 0)
+  //   めったに出ない決まり手(平均1.5%未満で予想も3%未満。画面の予想決まり手の表に出ないもの)は見ない
+  const over = kp.filter((r) => r.k >= 2 && (r.avg >= 0.015 || r.p >= 0.03) && r.p > r.avg).sort((a, b) => (b.p - b.avg) - (a.p - a.avg))[0];
+  const rc = over ? over.k : [2, 3, 4, 5, 6].reduce((a, c) => (win[c] > win[a] ? c : a), 2);
+  const kim = over || kp.filter((r) => r.k === rc && r.p > 0).sort((a, b) => b.p - a.p)[0];
   const r4 = (x) => Math.round(x * 10000) / 10000;
   const six = (l) => l.slice(0, 6).map((t) => ({ k: t.c.map((c) => order[c]).join("-"), p: r4(t.p) }));
-  return { hon: six(all), gy: six(all.filter((t) => t.c[0] === rc)), head: order[rc], kim: kim?.t || null };
+  return { hon: six(all), gy: six(all.filter((t) => t.c[0] === rc)), head: order[rc], kim: kim?.t || null, kp: kim ? r4(kim.p) : null, ka: kim ? r4(kim.avg) : null, up: over ? 1 : 0 };
 }
 function predictAll(code, race, bi, od, kake) {
   const base = predict(code, race, bi, od, kake, 0);
