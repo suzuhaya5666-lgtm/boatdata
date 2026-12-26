@@ -32,7 +32,7 @@ const NAMES = ["ZERO", "CLS_NUM", "demeQ", "demeAdjust", "featGroups", "defaultM
   // 市場のオッズに予想と材料を足した見込み(mixBets)で使う
   "KUSE_W", "KUSE_W_SG", "raceSG", "kuseOf", "kuseTri", "NIGE_MU", "nigeOf", "NOKO_CUT", "kimBuildTri", "KIM_B3", "kimPredict", "KIM_OTH_SC", "kimAlign",
   // 展開買い目(画面の「決まり手から組む」と同じ計算)
-  "KABE", "kabeOf", "kabeTri", "kabeKim", "slitApply", "sdPredict", "sdKey", "sdTri", "nokoOf", "NIGE_W", "nigeTri"];
+  "KABE", "kabeOf", "kabeTri", "kabeKim", "slitApply", "sdPredict", "sdKey", "sdTri", "nokoOf", "NIGE_W", "nigeTri", "KIM_TSUKI", "kimTsuki"];
 const src = NAMES.map(pick).join("\n");
 var state = {};
 eval(src.replace(/^const /gm, "var "));
@@ -366,14 +366,15 @@ function mixBets(code, race, order, adj, racers, ents, o3) {
 //     7番目以降の目まで広げると100倍超は 91.6%(8点)・78.6%(12点)に下がる(高いオッズの目は予想の確率が高めに出る)。2艇の12点を全部買うと80.9%
 // 2026/12/27: 出目確率タブの「決まり手から組む」と同じ計算にそろえた(正確性重視の1着・内の壁・自動スリット・スロー/ダッシュ・残し率・展示のクセ・逃げ/逃げ以外の成績。
 //   手で入れた補正は入らない)。それまでは補正の入らない出目から組んでいて、画面の上位6点と違っていた
+//   展開を突く艇の補正(kimTsuki)を入れたあと(同じ29,094R): 本線 82.7→82.5%・逆目 78.0→78.5%・広げる 104.5→102.6%(どれも誤差の範囲)。決まり手の確率は良くなる
 function kimScreenTri(code, race, order, adj, racers, ents, bi, kc) {
   const kb = kabeOf(racers, order), slitTab = J("data/model/slit_table.json"), slitW = slitWarnOf(J("data/model/slit_warn.json"), order, racers, ents, bi);
   const sdP = sdPredict(ATK_MODEL, model, adj.Z, order, racers, code, ents, bi), sdK = sdKey(slitTab, null, slitW, "kim", false);
   const tri = sdTri(slitApply(kabeTri(kakeTri(demeTri(adj.q, model, "acc"), kc), kb), slitTab, order, racers, model, null, slitW, "kim"), ATK_MODEL, sdP, sdK);
   const pr = kabeKim(kimPredict(KIM_MODEL, model, adj.Z, order, racers, ents[order[3]]?.class), kb);
   if (!pr) return null;
-  const kp = kimAlign(pr, tri);
-  const all = kimBuildTri(tri, demeTri(adj.q, model, "0"), kp, KIM_TRI, nokoOf(racers, order));
+  const { kp, tri: triT } = kimTsuki(kimAlign(pr, tri), tri);   // 隣のまくりで展開を突く艇の補正
+  const all = kimBuildTri(triT, demeTri(adj.q, model, "0"), kp, KIM_TRI, nokoOf(racers, order));
   return { kp, all: nigeTri(kuseTri(all, kuseOf(racers, order), "kim", raceSG({ ...race, _v: code }, model.female)), nigeOf(racers, order), "kim") };
 }
 const TK_WIDE = { heads: 2, top: 6, ev: 1.3, odds: 20 };
