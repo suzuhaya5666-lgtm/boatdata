@@ -355,15 +355,12 @@ function mixBets(code, race, order, adj, racers, ents, o3) {
   const pick = (lo, oh) => all.filter((t) => t.o && t.o <= oh && t.r >= lo).sort((a, b) => b.r - a.r);
   return { r13: pick(1.3, 20), r14: pick(1.4, 50), top: all.sort((a, b) => b.p - a.p).slice(0, 10) };
 }
-// 展開買い目(オッズは使わない。毎レース出す): 決まり手から組んだ3連単(kimBuildTri)で、
-//   hon 本線 = 確率の高い6点 / gy 逆目 = 予想決まり手が場の平均を一番上回る艇(1コース以外)を頭にした6点。目展示でインが怪しいと見た時に選ぶ
-// 検証(2025/10〜2026/12・10場 29,094R、選手成績は毎月その時点まで、毎レース6点。節間成績なし): 本線 的中41.6→41.8%・回収81.7→82.7%(差 前半+1.1・後半+0.8、±0.7)、
-//   逆目 的中13.3%・回収76.7→75.4%(差は誤差 ±1.1 と同じくらい)。本線と逆目をレースごとに自動で切り替えても、本線だけより良くならない
-//   逆目の頭を「1着率が一番高い艇」から今の選び方に: 的中13.3→13.1%・回収75.4→78.0%(差 前半+3.6・後半+1.7、全体 +2.6±1.2)。上回る決まり手がない13%のレースは 的中4.5%・回収56%
-//   wd 逆目を広げる(2026/12/27〜、これだけオッズを使う): 決まり手が場の平均を上回るコース(1コース以外)を差の大きい順に2艇まで頭にして、
-//     頭ごとに確率の高い6点の中から、期待値(確率×オッズ)1.3以上・20倍以上の目だけ。上限なし
-//     検証(最終オッズのある14,284R中、買い目が出た7,764R・平均2.9点): 的中3.3%・回収104.6±8.6%(前半117・後半91)。うち100倍超 101.1±13%。
-//     7番目以降の目まで広げると100倍超は 91.6%(8点)・78.6%(12点)に下がる(高いオッズの目は予想の確率が高めに出る)。2艇の12点を全部買うと80.9%
+// 展開買い目(2026/12/27 午後〜): 決まり手(展開)を先に3つ決めて、それぞれの決まり手だけの並びで6点ずつ組む。頭は3つとも別の艇なので目は重ならない。オッズは使わず毎レース出す
+//   s[0] 本命 = 確率が一番高い決まり手 / s[1] 抑え = 残りで場の平均を一番大きく上回る決まり手 / s[2] 穴 = その次。平均を上回るものがなければ確率が一番高い決まり手(up: 0)
+//   cx 穴に足す目(これだけオッズを使う): 本命以外で平均を上回る決まり手の艇を頭に、頭ごとに確率の高い6点のうち、期待値(確率×オッズ)1.3以上・20倍以上で、上の18点に入っていない目。null = オッズがまだ
+// 検証(2025/10〜2026/12・10場 29,120R、選手成績は毎月その時点まで、節間成績なし): 本命 的中39.8%・回収81.3% / 抑え 11.7%・78.6%(平均超80.5%・なし66.7%) / 穴 6.7%・74.9%(平均超78.6%・なし70.0%)
+//   穴に足す目(最終オッズのある14,315R中3,715R・平均2.5点): 的中1.7%・回収98.8±14.4%(前半119・後半83)。頭ごとに8点・12点まで広げると 90.5%・73.9% に下がる。平均を下回る艇まで広げると 75.5%
+//   それまでの 本線(確率順の6点)82.4%・逆目 77.7% とは誤差の範囲。確率順だと違う展開の目が混ざるので、展開ごとに分けた
 // 2026/12/27: 出目確率タブの「決まり手から組む」と同じ計算にそろえた(正確性重視の1着・内の壁・自動スリット・スロー/ダッシュ・残し率・展示のクセ・逃げ/逃げ以外の成績。
 //   手で入れた補正は入らない)。それまでは補正の入らない出目から組んでいて、画面の上位6点と違っていた
 //   まくり展開の補正(kimTsuki、全コース)を入れたあと(同じ29,094R): 本線 82.7→82.4%・逆目 78.0→78.5%・広げる 104.5→104.6%(どれも誤差の範囲)。決まり手の確率は良くなる
@@ -375,37 +372,41 @@ function kimScreenTri(code, race, order, adj, racers, ents, bi, kc) {
   if (!pr) return null;
   const { kp, tri: triT } = kimTsuki(kimAlign(pr, tri), tri);   // まくり展開の補正
   const all = kimBuildTri(triT, demeTri(adj.q, model, "0"), kp, KIM_TRI, nokoOf(racers, order));
-  return { kp, all: nigeTri(kuseTri(all, kuseOf(racers, order), "kim", raceSG({ ...race, _v: code }, model.female)), nigeOf(racers, order), "kim") };
+  // 決まり手1つだけで決まったときの出目(その決まり手の並びの倍率だけで組む)。p は その決まり手の確率 × その中での割合
+  const scene = (q) => {
+    const only = kp.map((z) => ({ ...z, p: z.k === q.k && z.t === q.t ? 1 : 0 }));
+    const l = nigeTri(kuseTri(kimBuildTri(triT, demeTri(adj.q, model, "0"), only, KIM_TRI, nokoOf(racers, order)), kuseOf(racers, order), "kim", raceSG({ ...race, _v: code }, model.female)), nigeOf(racers, order), "kim").filter((t) => t.c[0] === q.k);
+    const sm = l.reduce((x, t) => x + t.p, 0) || 1;
+    return l.map((t) => ({ c: t.c, p: q.p * t.p / sm })).sort((x, y) => y.p - x.p);
+  };
+  return { kp, scene, all: nigeTri(kuseTri(all, kuseOf(racers, order), "kim", raceSG({ ...race, _v: code }, model.female)), nigeOf(racers, order), "kim") };
 }
-const TK_WIDE = { heads: 2, top: 6, ev: 1.3, odds: 20 };
+const TK_WIDE = { top: 6, ev: 1.3, odds: 20 };
 function tenkaiBets(code, race, order, adj, racers, ents, bi, kc, o3) {
   if (!KIM_TRI || !KIM_MODEL) return null;
   state.venue = code;
   const r = kimScreenTri(code, race, order, adj, racers, ents, bi, kc);
   if (!r) return null;
-  const { kp, all } = r;
-  const win = [0, 0, 0, 0, 0, 0, 0];
-  all.forEach((t) => { win[t.c[0]] += t.p; });
-  // 逆目の頭(2026/12/27〜): 予想決まり手(1コース以外)が場の平均を一番大きく上回るコース。上回る決まり手がなければ、1着率が一番高いコース(up: 0)
-  //   めったに出ない決まり手(平均1.5%未満で予想も3%未満。画面の予想決まり手の表に出ないもの)は見ない
-  const overs = kp.filter((r) => r.k >= 2 && (r.avg >= 0.015 || r.p >= 0.03) && r.p > r.avg).sort((a, b) => (b.p - b.avg) - (a.p - a.avg));
-  // 本線の6点で一番多い頭(同じ数なら確率の高いほう)が1コース以外のときは、逆目はそれと違う頭から選ぶ(同じ頭だと同じ目を2回買うだけになる)。ほかに平均を上回る艇がなければ1コース(逃げ)
-  //   検証(2025/10〜2026/12): 頭が同じになるのは 2,488R(8.5%)。違う頭にした逆目は 回収78.3±5.8%、1コース頭 74.5±4.6%、同じ頭の7点目から 82.9±4.9%(差は誤差の範囲)。
-  //   頭が違って数点だけ重なるレースは、重なりを抜くと 78.8→75.2% に下がるので抜かない
-  const hn = {};
-  all.slice(0, 6).forEach((t) => { hn[t.c[0]] = (hn[t.c[0]] || 0) + 1; });
-  const top = all.slice(0, 6).map((t) => t.c[0]).reduce((a, c) => (hn[c] > hn[a] ? c : a));
-  const over = overs.find((r) => r.k !== top);
-  const rc = over ? over.k : top !== 1 ? 1 : [2, 3, 4, 5, 6].reduce((a, c) => (win[c] > win[a] ? c : a), 2);
-  const kim = over || kp.filter((r) => r.k === rc && r.p > 0).sort((a, b) => b.p - a.p)[0];
-  const r4 = (x) => Math.round(x * 10000) / 10000;
-  const six = (l) => l.slice(0, 6).map((t) => ({ k: t.c.map((c) => order[c]).join("-"), p: r4(t.p) }));
-  const hs = overs.filter((r, i) => overs.findIndex((x) => x.k === r.k) === i).slice(0, TK_WIDE.heads);
-  const wh = hs.map((r) => ({ b: order[r.k], kim: r.t, kp: r4(r.p), ka: r4(r.avg) }));
-  const wd = Object.keys(o3 || {}).length > 60 ? hs.flatMap((r) => all.filter((t) => t.c[0] === r.k).slice(0, TK_WIDE.top))
-    .map((t) => { const k = t.c.map((c) => order[c]).join("-"), o = o3[k] || 0; return { k, p: r4(t.p), o, ev: Math.round(t.p * o * 100) / 100, e: t.p * o }; })
-    .filter((z) => z.o >= TK_WIDE.odds && z.e >= TK_WIDE.ev).sort((a, b) => b.p - a.p).map(({ e, ...z }) => z) : null;   // null = オッズがまだ
-  return { wh, wd, hon: six(all), gy: six(all.filter((t) => t.c[0] === rc)), head: order[rc], kim: kim?.t || null, kp: kim ? r4(kim.p) : null, ka: kim ? r4(kim.avg) : null, up: over ? 1 : 0, ht: order[top], alt: top !== 1 && overs[0]?.k === top ? 1 : 0 };   // ht: 本線の主な頭、alt: 本線と頭が同じになるので別の頭にした
+  const key = (t) => t.c.map((c) => order[c]).join("-"), r4 = (x) => Math.round(x * 10000) / 10000;
+  const pAll = Object.fromEntries(r.all.map((t) => [key(t), t.p]));   // その目が出る確率(全部の決まり手の合計)
+  // めったに出ない決まり手(平均1.5%未満で予想も3%未満。画面の予想決まり手の表に出ないもの)は「平均を上回る」に入れない
+  const ks = r.kp.filter((q) => q.k >= 1 && q.t !== "その他" && q.p >= 0.012), up = (q) => q.p > q.avg && (q.avg >= 0.015 || q.p >= 0.03);
+  const best = (l, f) => l.reduce((a, q) => (!a || f(q) > f(a) ? q : a), null);
+  const pk = [best(ks, (q) => q.p)];
+  if (!pk[0]) return null;
+  for (let i = 0; i < 2; i++) {
+    const l = ks.filter((q) => q.k >= 2 && !pk.some((x) => x.k === q.k));   // 抑え・穴に逃げは入れない(配当が安く穴にならない)
+    const q = best(l.filter(up), (q) => q.p - q.avg) || best(l, (q) => q.p);
+    if (q) pk.push(q);
+  }
+  const s = pk.map((q) => ({ b: order[q.k], t: q.t, p: r4(q.p), a: r4(q.avg), up: up(q) ? 1 : 0, it: r.scene(q).slice(0, 6).map((t) => ({ k: key(t), p: r4(pAll[key(t)] || t.p) })) }));
+  let cx = null;
+  if (Object.keys(o3 || {}).length > 60) {
+    const used = new Set(s.flatMap((x) => x.it.map((z) => z.k))), hs = new Set(ks.filter((q) => q.k >= 2 && q.k !== pk[0].k && up(q)).map((q) => q.k));
+    cx = [...hs].flatMap((h) => r.all.filter((t) => t.c[0] === h).slice(0, TK_WIDE.top)).map((t) => ({ k: key(t), p: r4(t.p), o: o3[key(t)] || 0, e: t.p * (o3[key(t)] || 0) }))
+      .filter((z) => !used.has(z.k) && z.o >= TK_WIDE.odds && z.e >= TK_WIDE.ev).sort((a, b) => b.p - a.p).map(({ e, ...z }) => z);
+  }
+  return { s, cx };
 }
 function predictAll(code, race, bi, od, kake) {
   const base = predict(code, race, bi, od, kake, 0);
