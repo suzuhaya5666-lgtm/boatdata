@@ -388,8 +388,15 @@ function tenkaiBets(code, race, order, adj, racers, ents, bi, kc, o3) {
   all.forEach((t) => { win[t.c[0]] += t.p; });
   // 逆目の頭(2026/12/27〜): 予想決まり手(1コース以外)が場の平均を一番大きく上回るコース。上回る決まり手がなければ、1着率が一番高いコース(up: 0)
   //   めったに出ない決まり手(平均1.5%未満で予想も3%未満。画面の予想決まり手の表に出ないもの)は見ない
-  const overs = kp.filter((r) => r.k >= 2 && (r.avg >= 0.015 || r.p >= 0.03) && r.p > r.avg).sort((a, b) => (b.p - b.avg) - (a.p - a.avg)), over = overs[0];
-  const rc = over ? over.k : [2, 3, 4, 5, 6].reduce((a, c) => (win[c] > win[a] ? c : a), 2);
+  const overs = kp.filter((r) => r.k >= 2 && (r.avg >= 0.015 || r.p >= 0.03) && r.p > r.avg).sort((a, b) => (b.p - b.avg) - (a.p - a.avg));
+  // 本線の6点で一番多い頭(同じ数なら確率の高いほう)が1コース以外のときは、逆目はそれと違う頭から選ぶ(同じ頭だと同じ目を2回買うだけになる)。ほかに平均を上回る艇がなければ1コース(逃げ)
+  //   検証(2025/10〜2026/12): 頭が同じになるのは 2,488R(8.5%)。違う頭にした逆目は 回収78.3±5.8%、1コース頭 74.5±4.6%、同じ頭の7点目から 82.9±4.9%(差は誤差の範囲)。
+  //   頭が違って数点だけ重なるレースは、重なりを抜くと 78.8→75.2% に下がるので抜かない
+  const hn = {};
+  all.slice(0, 6).forEach((t) => { hn[t.c[0]] = (hn[t.c[0]] || 0) + 1; });
+  const top = all.slice(0, 6).map((t) => t.c[0]).reduce((a, c) => (hn[c] > hn[a] ? c : a));
+  const over = overs.find((r) => r.k !== top);
+  const rc = over ? over.k : top !== 1 ? 1 : [2, 3, 4, 5, 6].reduce((a, c) => (win[c] > win[a] ? c : a), 2);
   const kim = over || kp.filter((r) => r.k === rc && r.p > 0).sort((a, b) => b.p - a.p)[0];
   const r4 = (x) => Math.round(x * 10000) / 10000;
   const six = (l) => l.slice(0, 6).map((t) => ({ k: t.c.map((c) => order[c]).join("-"), p: r4(t.p) }));
@@ -398,7 +405,7 @@ function tenkaiBets(code, race, order, adj, racers, ents, bi, kc, o3) {
   const wd = Object.keys(o3 || {}).length > 60 ? hs.flatMap((r) => all.filter((t) => t.c[0] === r.k).slice(0, TK_WIDE.top))
     .map((t) => { const k = t.c.map((c) => order[c]).join("-"), o = o3[k] || 0; return { k, p: r4(t.p), o, ev: Math.round(t.p * o * 100) / 100, e: t.p * o }; })
     .filter((z) => z.o >= TK_WIDE.odds && z.e >= TK_WIDE.ev).sort((a, b) => b.p - a.p).map(({ e, ...z }) => z) : null;   // null = オッズがまだ
-  return { wh, wd, hon: six(all), gy: six(all.filter((t) => t.c[0] === rc)), head: order[rc], kim: kim?.t || null, kp: kim ? r4(kim.p) : null, ka: kim ? r4(kim.avg) : null, up: over ? 1 : 0 };
+  return { wh, wd, hon: six(all), gy: six(all.filter((t) => t.c[0] === rc)), head: order[rc], kim: kim?.t || null, kp: kim ? r4(kim.p) : null, ka: kim ? r4(kim.avg) : null, up: over ? 1 : 0, ht: order[top], alt: top !== 1 && overs[0]?.k === top ? 1 : 0 };   // ht: 本線の主な頭、alt: 本線と頭が同じになるので別の頭にした
 }
 function predictAll(code, race, bi, od, kake) {
   const base = predict(code, race, bi, od, kake, 0);
