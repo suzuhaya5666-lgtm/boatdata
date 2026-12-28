@@ -366,6 +366,11 @@ function mixBets(code, race, order, adj, racers, ents, o3) {
 // 2026/12/27: 出目確率タブの「決まり手から組む」と同じ計算にそろえた(正確性重視の1着・内の壁・自動スリット・スロー/ダッシュ・残し率・展示のクセ・逃げ/逃げ以外の成績。
 //   手で入れた補正は入らない)。それまでは補正の入らない出目から組んでいて、画面の上位6点と違っていた
 //   まくり展開の補正(kimTsuki、全コース)を入れたあと(同じ29,094R): 本線 82.7→82.4%・逆目 78.0→78.5%・広げる 104.5→104.6%(どれも誤差の範囲)。決まり手の確率は良くなる
+// 展開買い目の並びだけの補正(2026/12/28〜。出目確率の数字は変えない): 4コースのまくりでは、まくられる3コースが2・3着に来る目を半分に下げる。道中で上がってくる分があるので切らない
+//   検証(2025/10〜2026/12、4コースのまくりが場の平均より高い9,594R・6点): 回収 79.2→81.6%(差 +2.4±1.9、前半76→80・後半82→83)。完全に切ると +1.2±2.4
+//   実際の枠(本命・抑え・穴に出た4コースのまくり 10,523枠): 回収 73.0→76.4%(前半69.5→74.9・後半76.5→78.0)。抑え全体は 77.5→78.5%
+//   ほかの決まり手で同じことをすると下がる(逃げ以外の全部で −1.4±0.8)。平均の並びへ全体を寄せる強弱も、今の強さがほぼ一番良い
+const TK_SINK = { "4まくり": { c: 3, x: 0.5 } };
 function kimScreenTri(code, race, order, adj, racers, ents, bi, kc) {
   const kb = kabeOf(racers, order), slitTab = J("data/model/slit_table.json"), slitW = slitWarnOf(J("data/model/slit_warn.json"), order, racers, ents, bi);
   const sdP = sdPredict(ATK_MODEL, model, adj.Z, order, racers, code, ents, bi), sdK = sdKey(slitTab, null, slitW, "kim", false);
@@ -377,7 +382,8 @@ function kimScreenTri(code, race, order, adj, racers, ents, bi, kc) {
   // 決まり手1つだけで決まったときの出目(その決まり手の並びの倍率だけで組む)。p は その決まり手の確率 × その中での割合
   const scene = (q) => {
     const only = kp.map((z) => ({ ...z, p: z.k === q.k && z.t === q.t ? 1 : 0 }));
-    const l = nigeTri(kuseTri(kimBuildTri(triT, demeTri(adj.q, model, "0"), only, KIM_TRI, nokoOf(racers, order)), kuseOf(racers, order), "kim", raceSG({ ...race, _v: code }, model.female)), nigeOf(racers, order), "kim").filter((t) => t.c[0] === q.k);
+    const l = nigeTri(kuseTri(kimBuildTri(triT, demeTri(adj.q, model, "0"), only, KIM_TRI, nokoOf(racers, order)), kuseOf(racers, order), "kim", raceSG({ ...race, _v: code }, model.female)), nigeOf(racers, order), "kim").filter((t) => t.c[0] === q.k)
+      .map((t) => (TK_SINK[`${q.k}${q.t}`]?.c === t.c[1] || TK_SINK[`${q.k}${q.t}`]?.c === t.c[2] ? { ...t, p: t.p * TK_SINK[`${q.k}${q.t}`].x } : t));
     const sm = l.reduce((x, t) => x + t.p, 0) || 1;
     return l.map((t) => ({ c: t.c, p: q.p * t.p / sm })).sort((x, y) => y.p - x.p);
   };
