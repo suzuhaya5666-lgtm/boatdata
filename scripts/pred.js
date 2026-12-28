@@ -360,6 +360,8 @@ function mixBets(code, race, order, adj, racers, ents, o3) {
 //   cx 穴に足す目(これだけオッズを使う): 本命以外で平均を上回る決まり手の艇を頭に、頭ごとに確率の高い6点のうち、期待値(確率×オッズ)1.3以上・20倍以上で、上の18点に入っていない目。null = オッズがまだ
 // 検証(2025/10〜2026/12・10場 29,120R、選手成績は毎月その時点まで、節間成績なし): 本命 的中39.8%・回収81.3% / 抑え 11.7%・78.6%(平均超80.5%・なし66.7%) / 穴 6.7%・74.9%(平均超78.6%・なし70.0%)
 //   穴に足す目(最終オッズのある14,315R中3,715R・平均2.5点): 的中1.7%・回収98.8±14.4%(前半119・後半83)。頭ごとに8点・12点まで広げると 90.5%・73.9% に下がる。平均を下回る艇まで広げると 75.5%
+//   2026/12/28 同じ艇の決まり手を並べて出す形に: 63%のレースで2つ以上になる(抑えの54%・穴の23%・本命の6%)。6点のうち3〜4点は1つ目と重なることが多い
+//   1つ目(確率が高いほう) 抑え 11.8%・77.5% / 穴 6.8%・75.2%、2つ目以降まとめて 的中18.9%・回収77.5±1.7%
 //   それまでの 本線(確率順の6点)82.4%・逆目 77.7% とは誤差の範囲。確率順だと違う展開の目が混ざるので、展開ごとに分けた
 // 2026/12/27: 出目確率タブの「決まり手から組む」と同じ計算にそろえた(正確性重視の1着・内の壁・自動スリット・スロー/ダッシュ・残し率・展示のクセ・逃げ/逃げ以外の成績。
 //   手で入れた補正は入らない)。それまでは補正の入らない出目から組んでいて、画面の上位6点と違っていた
@@ -399,10 +401,15 @@ function tenkaiBets(code, race, order, adj, racers, ents, bi, kc, o3) {
     const q = best(l.filter(up), (q) => q.p - q.avg) || best(l, (q) => q.p);
     if (q) pk.push(q);
   }
-  const s = pk.map((q) => ({ b: order[q.k], t: q.t, p: r4(q.p), a: r4(q.avg), up: up(q) ? 1 : 0, it: r.scene(q).slice(0, 6).map((t) => ({ k: key(t), p: r4(pAll[key(t)] || t.p) })) }));
+  // 同じ艇で場の平均を上回る決まり手が2つ以上あれば、確率の高い順に全部出す(1つ目が s[i]、2つ目からは s[i].ex)。どの艇を選ぶかは上のまま
+  const set = (q) => ({ t: q.t, p: r4(q.p), a: r4(q.avg), up: up(q) ? 1 : 0, it: r.scene(q).slice(0, 6).map((t) => ({ k: key(t), p: r4(pAll[key(t)] || t.p) })) });
+  const s = pk.map((q) => {
+    const l = ks.filter((x) => x.k === q.k && up(x)).sort((x, y) => y.p - x.p), m = l[0] && up(q) ? l : [q];
+    return { b: order[q.k], ...set(m[0]), ex: m.slice(1).map(set) };
+  });
   let cx = null;
   if (Object.keys(o3 || {}).length > 60) {
-    const used = new Set(s.flatMap((x) => x.it.map((z) => z.k))), hs = new Set(ks.filter((q) => q.k >= 2 && q.k !== pk[0].k && up(q)).map((q) => q.k));
+    const used = new Set(s.flatMap((x) => [x, ...x.ex].flatMap((y) => y.it.map((z) => z.k)))), hs = new Set(ks.filter((q) => q.k >= 2 && q.k !== pk[0].k && up(q)).map((q) => q.k));
     cx = [...hs].flatMap((h) => r.all.filter((t) => t.c[0] === h).slice(0, TK_WIDE.top)).map((t) => ({ k: key(t), p: r4(t.p), o: o3[key(t)] || 0, e: t.p * (o3[key(t)] || 0) }))
       .filter((z) => !used.has(z.k) && z.o >= TK_WIDE.odds && z.e >= TK_WIDE.ev).sort((a, b) => b.p - a.p).map(({ e, ...z }) => z);
   }

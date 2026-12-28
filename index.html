@@ -369,7 +369,7 @@
   .bcell .bv2 { font-size: 9.5px; letter-spacing: -.3px; white-space: nowrap; font-weight: 400; }
   table.bvt td, table.bdt td { padding: 6px 4px; } table.bvt td.y, table.bdt td.y { text-align: right; font-variant-numeric: tabular-nums; }
   table.bdt tr.bhit td { background: #fff4e6; }
-  .tkk { font-weight: 700; } .tkv { font-weight: 700; }
+  .tkk { font-weight: 700; } .tkb.tkb2 { border-top: 1px dashed var(--line); margin-left: 12px; } .tkv { font-weight: 700; }
   .tkb { padding: 10px 0; border-top: 1px solid var(--line); } .tkh { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; } .tkh .pill2 { margin-left: auto; min-height: 44px; } .tkh .pill2:disabled { opacity: .5; }
   .tkg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; margin-top: 6px; } .tkg > div { display: flex; align-items: center; gap: 3px; padding: 3px 4px; border-radius: 6px; } .tkg small { margin-left: 4px; } .tkg .tkhit { background: #fff4e6; } .tkr { margin-top: 6px; font-size: 13px; }
   tr.srow { cursor: pointer; }
@@ -1358,7 +1358,12 @@ function betsOf(pre, post, live) {
 const TK_SETS = [["tk_a", "本命"], ["tk_b", "抑え"], ["tk_c", "穴"]];
 const TK_OLD = [["tk_hon", "本線", "hon"], ["tk_gy", "逆目", "gy"], ["tk_wd", "広げるなら", "wd"]];   // 2026/12/26〜27 の前の形
 // 予想の tk を、画面の1かたまりごとに {nm 印, name 名前, it 6点, cx 足した目, s 決まり手} にする
-const tkBlocks = (tk) => !tk ? [] : tk.s ? TK_SETS.map(([nm, name], i) => ({ nm, name, s: tk.s[i], it: tk.s[i]?.it || [], cx: i === 2 ? tk.cx || [] : [] })).filter((b) => b.it.length)
+const tkBlocks = (tk) => !tk ? [] : tk.s ? TK_SETS.flatMap(([nm, name], i) => {
+  const s = tk.s[i];
+  if (!s?.it?.length) return [];
+  // 同じ艇の2つ目からの決まり手(ex)は、印を tk_b_2 のように分ける。b 艇番、pre 同じ枠で先に出した目
+  return [s, ...(s.ex || [])].map((q, j, l) => ({ nm: j ? `${nm}_${j + 1}` : nm, name, s: { ...q, b: s.b }, j, n: l.length, pre: l.slice(0, j).flatMap((x) => x.it.map((z) => z.k)), it: q.it, cx: i === 2 && j === l.length - 1 ? tk.cx || [] : [] }));
+})
   : TK_OLD.map(([nm, name, f]) => ({ nm, name, it: tk[f] || [], cx: [] })).filter((b) => b.it.length);
 const tkOn = (nm) => memoLoad().some((m) => m.sa?.[nm]);
 function tkToggle(nm, ks) {
@@ -1387,12 +1392,12 @@ function tkCard(slot, live, po, closed, cmb) {
   const src = slot.post?.tk ? slot.post : slot.pre, tk = src?.tk;
   if (!tk) return "";
   const o3 = live?.["3t"] || {}, hit = po?.["3連単"] || [], pc = (x) => `${(x * 100).toFixed(1)}%`;
-  const blk = tkBlocks(tk).map(({ nm, name, s, it, cx }) => {
+  const blk = tkBlocks(tk).map(({ nm, name, s, it, cx, j, n, pre }) => {
     const on = tkOn(nm), all = [...it, ...cx], ret = hit.filter((x) => all.some((z) => z.k === x.combo)).reduce((a, x) => a + (x.yen || 0), 0);
     // オッズは今のもの、なければ決めたときのもの。確率×オッズが1.3以上・20倍以上の目は太字
-    const row = (z) => { const o = o3[z.k] || z.o; return `<div class="${hit.some((x) => x.combo === z.k) ? "tkhit" : ""}">${cmb(z.k)}<small class="${o >= 20 && o * z.p >= 1.3 ? "tkv" : "cnt"}">${o ? `${o}倍` : ""}</small></div>`; };
+    const row = (z) => { const o = o3[z.k] || z.o; return `<div class="${hit.some((x) => x.combo === z.k) ? "tkhit" : ""}">${cmb(z.k)}<small class="${o >= 20 && o * z.p >= 1.3 ? "tkv" : "cnt"}">${o ? `${o}倍` : ""}${pre?.includes(z.k) ? "<br><span style=\"white-space:nowrap;font-weight:400\">上と同じ</span>" : ""}</small></div>`; };
     const p = all.reduce((a, z) => a + z.p, 0);
-    return `<div class="tkb"><div class="tkh"><b>${name}</b>${s ? `<span class="tkk">${s.b}の${esc(s.t)}</span>` : ""}
+    return `<div class="tkb${j ? " tkb2" : ""}"><div class="tkh">${j ? "" : `<b>${name}</b>`}${s ? `<span class="tkk">${s.b}の${esc(s.t)}</span>` : ""}${n > 1 && !j ? `<small class="cnt">決まり手${n}つ</small>` : ""}
         <button class="pill2 ${on ? "on" : ""}" data-tk="${nm}" ${closed && !on ? "disabled" : ""}>${on ? "買った（取消）" : closed ? "締切" : "買った"}</button></div>
       <div class="cnt" style="font-size:13px">${s ? `${esc(s.t)}の確率 ${pc(s.p)}（場の平均 ${pc(s.a)}）・` : ""}${all.length}点で当たる確率 ${Math.round(p * 100)}%${s && !s.up && nm !== "tk_a" ? `<br>${s.p > s.a ? "めったに出ない決まり手" : "場の平均を上回る決まり手がない"}ので、${name}は薄めのレース` : ""}</div>
       <div class="tkg">${it.map(row).join("")}</div>
@@ -1401,10 +1406,10 @@ function tkCard(slot, live, po, closed, cmb) {
   }).join("");
   return `<div class="card"><h2>展開買い目</h2>
     <div class="meta"><span>${src === slot.post ? "展示後の予想" : "展示前の予想（展示が出ると作り直します）"}</span></div>${blk}
-    <div class="note">決まり手（展開）を先に3つ決めて、その決まり手で決まったときに出やすい並びを6点ずつ出します。頭は3つとも別の艇なので、目は重なりません。<br>
+    <div class="note">決まり手（展開）を先に3つ決めて、その決まり手で決まったときに出やすい並びを6点ずつ出します。頭は3つとも別の艇です。同じ艇に場の平均を上回る決まり手が2つ以上あるときは、同じ枠の中に確率の高い順に6点ずつ並べます。並びが似ているので重なる目があり、「上と同じ」と出します（両方の「買った」を押すと、その目は200円になります）。<br>
       <b>本命</b> 確率が一番高い決まり手。<b>抑え</b> 逃げを除いた残りのうち、場の平均を一番大きく上回る決まり手。<b>穴</b> その次に上回る決まり手。オッズが見合う目（確率×オッズが1.3以上・20倍以上、上限なし）が6点のほかにあれば足します。足す目はオッズに合わせて締切まで変わります。<br>
       太字のオッズは、確率×オッズが1.3以上・20倍以上の目です。確率は出目確率タブの「決まり手から組む」と同じ計算で、手で入れた補正は入りません。<br>
-      過去データ（29,120レースを毎レース購入）は、本命が的中39.8%・回収81.3%、抑えが的中11.7%・回収78.6%、穴の6点が的中6.7%・回収74.9%。穴に足す目は最終オッズで的中1.7%・回収98.8%（誤差±14）です。どれも毎レース買って勝てる水準ではないので、展開が読めるレースで選ぶためのものです。<br>「買った」を押すと、その買い目が買い目メモに購入済み（1点100円）で入り、選んだレースだけの成績が収支タブに出ます。締切後は押せません。</div></div>`;
+      過去データ（29,120レースを毎レース購入）は、本命が的中39.8%・回収81.3%、抑えが的中11.8%・回収77.5%、穴の6点が的中6.8%・回収75.2%（どちらも枠の1つ目の決まり手）。同じ艇の2つ目からの決まり手は的中18.9%・回収77.5%。穴に足す目は最終オッズで的中1.7%・回収101.4%（誤差±17）です。どれも毎レース買って勝てる水準ではないので、展開が読めるレースで選ぶためのものです。<br>「買った」を押すと、その買い目が買い目メモに購入済み（1点100円）で入り、選んだレースだけの成績が収支タブに出ます。締切後は押せません。</div></div>`;
 }
 let betTimer = null;
 async function drawBetTab(v, race, silent) {
@@ -4968,7 +4973,7 @@ const ST_GROUPS = [
   ["穴", ["ana", "ana12", "ana12_f5", "ana12x"]],
   ["軸流し", ["axev", "axev_h", "axev_ua", "axr_b", "gp_tr"]],
   ["市場オッズと混ぜる", ["bl2", "bl10", "mix13", "mix14"]],
-  ["展開", ["tk_a", "tk_b", "tk_c", "tk_cx"]]];
+  ["展開", ["tk_a", "tk_b", "tk_c", "tk_x", "tk_cx"]]];
 const ST_MIN = 100;   // 回収率順で、これより少ないレース数の買い方は下に分ける
 // strategies: pnl.json の一覧、sums: {キー: [投資, 払戻, 的中, レース数]}、past: 過去データの検証(同じ形、なければ null)
 function stratPicker(strategies, sums, past, day) {
@@ -5093,10 +5098,11 @@ async function renderBets() {
   // 展開買い目: 自分で選んで買ったレースと、毎レース買った場合(集計用予想)を並べる。どちらも1点100円でそろえる
   const tkSum = user ? (() => {
     const pct = (a, b) => (b ? `${(a / b * 100).toFixed(1)}%` : "-");
-    const trs = [...TK_SETS, ...TK_OLD].map(([nm, name], i) => {
+    const sets = [...TK_SETS, ["tk_x", "2つ目からの決まり手"]];
+    const trs = [...sets, ...TK_OLD].map(([nm, name], i) => {
       const a = [0, 0, 0, 0], b = [0, 0, 0, 0];
       races.filter((r) => r.done && (BT.scope === "all" || r.code === BT.scope)).forEach((r) => {
-        const it = r.items.filter((m) => m.sa?.[nm]);
+        const it = r.items.filter((m) => (nm === "tk_x" ? Object.keys(m.sa || {}).some((k) => /^tk_[abc]_\d$/.test(k)) : m.sa?.[nm]));
         if (!it.length) return;
         const ret = it.reduce((s, m) => s + memoPay(r.po, { ...m, amt: 100 }), 0);
         a[0] += it.length * 100; a[1] += ret; a[2] += ret > 0 ? 1 : 0; a[3] += 1;
@@ -5104,7 +5110,7 @@ async function renderBets() {
       Object.values(pnl?.days || {}).forEach((vs) => Object.entries(vs).forEach(([code, x]) => {
         if (BT.scope === "all" || code === BT.scope) (x.sum?.[nm] || []).forEach((y, i) => { b[i] += y; });
       }));
-      return a[3] || (b[3] && i < TK_SETS.length) ? [a, b].map((x, i) => `<tr><td class="name">${i ? "毎レース買った場合" : `<b>${name}</b> 選んだレース`}</td><td>${x[3]}R</td><td>${pct(x[2], x[3])}</td><td class="${x[3] && x[1] >= x[0] ? "plus" : ""}">${pct(x[1], x[0])}</td></tr>`).join("") : "";
+      return a[3] || (b[3] && i < sets.length) ? [a, b].map((x, i) => `<tr><td class="name">${i ? "毎レース買った場合" : `<b>${name}</b> 選んだレース`}</td><td>${x[3]}R</td><td>${pct(x[2], x[3])}</td><td class="${x[3] && x[1] >= x[0] ? "plus" : ""}">${pct(x[1], x[0])}</td></tr>`).join("") : "";
     }).join("");
     return trs ? `<div class="card"><h2 style="font-size:16px">展開買い目の成績</h2><div class="tbl"><table class="cmp bdt"><thead><tr><th></th><th>レース</th><th>的中率</th><th>回収率</th></tr></thead><tbody>${trs}</tbody></table></div>
       <div class="note keep">選んだレースは、検証買目タブの「買った」を押したレース。1点100円でそろえています。レース数が少ないうちは、差は偶然で大きく動きます。</div></div>` : "";
