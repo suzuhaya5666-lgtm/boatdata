@@ -408,7 +408,10 @@ function tenkaiBets(code, race, order, adj, racers, ents, bi, kc, o3) {
     if (q) pk.push(q);
   }
   // 同じ艇で場の平均を上回る決まり手が2つ以上あれば、確率の高い順に全部出す(1つ目が s[i]、2つ目からは s[i].ex)。どの艇を選ぶかは上のまま
-  const set = (q) => ({ t: q.t, p: r4(q.p), a: r4(q.avg), up: up(q) ? 1 : 0, it: r.scene(q).slice(0, 6).map((t) => ({ k: key(t), p: r4(pAll[key(t)] || t.p) })) });
+  // nr まくりの枠だけ: 内の艇(3つ内まで)が、そのコースで外の艇にまくられたときに3着以内に残った割合 [艇番, 名字, 割合, 回数, 全体との差]。10回以上ある選手だけ(表示用。並びには NOKO で前から入っている)
+  const nk = nokoOf(racers, order);
+  const nr = (q) => (q.t !== "まくり" ? {} : { nr: [1, 2, 3, 4, 5].filter((c) => c < q.k && q.k - c <= 3 && nk[c] && nk[c][1] >= 10 && nk[c][2] != null).map((c) => [order[c], String(ents[order[c]]?.name || "").split(/[\s　]+/)[0], nk[c][2], nk[c][1], nk[c][0]]) });
+  const set = (q) => ({ ...nr(q), t: q.t, p: r4(q.p), a: r4(q.avg), up: up(q) ? 1 : 0, it: r.scene(q).slice(0, 6).map((t) => ({ k: key(t), p: r4(pAll[key(t)] || t.p) })) });
   const s = pk.map((q) => {
     const l = ks.filter((x) => x.k === q.k && up(x)).sort((x, y) => y.p - x.p), m = l[0] && up(q) ? l : [q];
     return { b: order[q.k], ...set(m[0]), ex: m.slice(1).map(set) };
