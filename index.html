@@ -954,7 +954,7 @@ setInterval(drawDeadline, 30000);
 function drawDetail() {
   const v = state.day.venues[state.venue];
   const nos = Object.keys(v.races).map(Number).sort((a, b) => a - b);
-  const tabs = [["card", "出走表"], ["racer", "選手成績"], ["exh", "展示"], ["motor", "モーター"], ["odds", "オッズ"], ["deme", "出目確率"], ["bet", "検証買目"], ["result", "結果"], ["pts", "得点率"]];
+  const tabs = [["card", "出走表"], ["racer", "選手成績"], ["exh", "展示"], ["motor", "モーター"], ["odds", "オッズ"], ["deme", "出目確率"], ["tenkai", "展開予想"], ["result", "結果"], ["pts", "得点率"], ["bet", "検証買目"]];
   state.dtab = state.dtab || "card";
   $("barIn").innerHTML = `
     <div class="dlrow"><button class="back" id="back">‹ ${esc(v.name)}の一覧</button><span class="dl" id="dlLine"></span></div>
@@ -974,7 +974,7 @@ function drawDetail() {
   if (state.dtab === "deme") return drawDemeTab(v, race);
   if (state.dtab === "result") return drawResultTab(v, race);
   if (state.dtab === "odds") return drawOddsTab(v, race);
-  if (state.dtab === "bet") return drawBetTab(v, race);
+  if (state.dtab === "bet" || state.dtab === "tenkai") return drawBetTab(v, race);
   if (state.dtab === "pts") return drawPtsTab(v, race);
   drawCardTab(v, race);
 }
@@ -1472,7 +1472,9 @@ function tkCard(slot, live, po, closed, cmb) {
       過去データ（29,120レースを毎レース購入）は、本命が的中39.8%・回収81.3%、抑えが的中11.7%・回収78.5%、穴の6点が的中6.8%・回収74.8%（どちらも枠の1つ目の決まり手）。同じ艇の2つ目からの決まり手は的中18.9%・回収78.3%。穴に足す目は最終オッズで的中1.7%・回収95.5%（誤差±17）です。どれも毎レース買って勝てる水準ではないので、展開が読めるレースで選ぶためのものです。<br>「買った」を押すと、その買い目が買い目メモに購入済み（1点100円）で入り、選んだレースだけの成績が収支タブに出ます。締切後は押せません。</div></div>`;
 }
 let betTimer = null;
+// 展開予想タブ(展開買い目・おすすめの組み方)と検証買目タブ。読むデータと更新のしかたが同じなので、出す中身だけ分ける
 async function drawBetTab(v, race, silent) {
+  const tab = state.dtab;
   if (!silent) loading();
   clearTimeout(betTimer);
   const hd = state.date.replace(/-/g, ""), key = `${state.venue}_${race.no}`;
@@ -1483,9 +1485,9 @@ async function drawBetTab(v, race, silent) {
   live = await getLiveRaw(hd, state.venue, race.no);
   let po = hasPay(race.payouts) ? race.payouts : null;
   if (!po && closed) { const q = await liveRes(state.date, state.venue, race.no); if (hasPay(q?.payouts)) po = q.payouts; }
-  if (state.dtab !== "bet" || `${state.venue}_${state.race}` !== key) return;
+  if (state.dtab !== tab || `${state.venue}_${state.race}` !== key) return;
   if (!slot) {
-    $("view-race").innerHTML = '<div class="empty">このレースの検証用の予想はまだありません。<br>朝の出走表のあと、展示前の予想が入ります。</div>';
+    $("view-race").innerHTML = '<div class="empty">このレースの予想はまだありません。<br>朝の出走表のあと、展示前の予想が入ります。</div>';
   } else {
     const r3 = po?.["3連単"]?.[0]?.combo, r2 = po?.["2連単"]?.[0]?.combo;
     const typOf = (k) => k.includes("=") ? (k.split("=").length === 2 ? "2連複" : "3連複") : (k.split("-").length === 3 ? "3連単" : "2連単");
@@ -1524,7 +1526,7 @@ async function drawBetTab(v, race, silent) {
         <td>${it.map(([kk, amt, o]) => `<div class="${po && payOf(kk, amt) > 0 ? "plus" : ""}">${cmb(kk)} <small class="cnt">${({ "3連単": "3単", "2連単": "2単", "2連複": "2複", "3連複": "3複" })[typOf(kk)]}${amt !== 100 ? " " + amt + "円" : ""}${o ? " " + o + "倍" : ""}</small></div>`).join("")}</td>
         <td class="y">${ret == null ? "-" : ret ? `<b class="plus">${ret.toLocaleString()}</b>` : "0"}</td></tr>`;
     }).join("");
-    $("view-race").innerHTML = `${rpCard(slot, live, po, closed, cmb)}${tkCard(slot, live, po, closed, cmb)}
+    $("view-race").innerHTML = tab === "tenkai" ? `${tkCard(slot, live, po, closed, cmb)}${rpCard(slot, live, po, closed, cmb)}` || '<div class="empty">このレースの展開予想はまだありません。</div>' : `
       <div class="card"><h2>検証買目 ${race.no}R</h2>
         <div class="meta"><span>${status}</span>${r3 ? `<span>結果 ${esc(r3)}</span>` : ""}</div>
         <div class="tbl"><table class="cmp bdt"><thead><tr><th>買い方</th><th>買い目</th><th>払戻</th></tr></thead><tbody>${cards}</tbody></table></div>
@@ -1550,7 +1552,7 @@ async function drawBetTab(v, race, silent) {
     if (!late || tkOn(nm)) tkToggle(nm, (bk ? [...bk.it, ...bk.cx] : []).map((z) => z.k));
     drawBetTab(v, race, true);
   }; });
-  if (!closed || (closed && !po)) betTimer = setTimeout(() => { if (state.dtab === "bet" && `${state.venue}_${state.race}` === key && state.screen === "detail") { if (document.activeElement?.dataset?.rp) betTimer = setTimeout(() => drawBetTab(v, race, true), 15000); else drawBetTab(v, race, true); } }, 30000);   // 予算を入れている途中は待つ
+  if (!closed || (closed && !po)) betTimer = setTimeout(() => { if (state.dtab === tab && `${state.venue}_${state.race}` === key && state.screen === "detail") { if (document.activeElement?.dataset?.rp) betTimer = setTimeout(() => drawBetTab(v, race, true), 15000); else drawBetTab(v, race, true); } }, 30000);   // 予算を入れている途中は待つ
 }
 
 async function drawResultTab(v, race) {
@@ -5184,7 +5186,7 @@ async function renderBets() {
       return a[3] || (b[3] && i < sets.length) ? [a, b].map((x, i) => `<tr><td class="name">${i ? "毎レース買った場合" : `<b>${name}</b> 選んだレース`}</td><td>${x[3]}R</td><td>${pct(x[2], x[3])}</td><td class="${x[3] && x[1] >= x[0] ? "plus" : ""}">${pct(x[1], x[0])}</td></tr>`).join("") : "";
     }).join("");
     return trs ? `<div class="card"><h2 style="font-size:16px">展開買い目の成績</h2><div class="tbl"><table class="cmp bdt"><thead><tr><th></th><th>レース</th><th>的中率</th><th>回収率</th></tr></thead><tbody>${trs}</tbody></table></div>
-      <div class="note keep">選んだレースは、検証買目タブの「買った」を押したレース。1点100円でそろえています（おすすめの組み方だけは、買ったときの金額のまま）。レース数が少ないうちは、差は偶然で大きく動きます。</div></div>` : "";
+      <div class="note keep">選んだレースは、展開予想タブの「買った」を押したレース。1点100円でそろえています（おすすめの組み方だけは、買ったときの金額のまま）。レース数が少ないうちは、差は偶然で大きく動きます。</div></div>` : "";
   })() : "";
   const empty = !rows.length ? `<div class="card cnt">${user ? "まだ結果の出た買い目メモがありません。オッズタブでオッズを押すと、買い目メモに入ります。" : "まだ集計できる予想がありません。"}</div>` : "";
   // 手で入れる買い目(全24場。このサイトで出していない場も)。買い目メモと同じ所に保存し、結果が出たら同じように照らす
