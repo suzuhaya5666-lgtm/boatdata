@@ -1397,10 +1397,26 @@ function tkToggle(nm, ks, amts) {   // amts: 目ごとの金額(おすすめの�
 //   抑えの頭が1点だけの目は当たる率2〜3%(2・3倍ねらい)で、外して本命に回しても回収は同じ(勝率は2ポイントほど下がる)。2026/12/29 から最低3点(10倍以上は2点)
 //   逃げ一本: 2倍 34.4%・83.5 / 3倍 24.9%・84.4 / 5倍 15.1%・85.8 / 10倍 7.0%・86.4
 //   確率の高い順に入れるより、勝率は同じで回収が 1〜5 高い。インを切ると 2倍 16.9%・79.5、5倍 12.4%・80.0、10倍 7.6%・82.0。元返しは 3倍で 当たる率35.6%(うち元返しの目16.6%)・82.7
-const RP_DEF = { budget: 3000, aim: 3, inn: "any", pop: "trim" };
+// おまかせ(inn: "auto"): レースごとにインの扱いを決める。1コースの1着率をサイトの予想 w とオッズから出した売れ方 m で比べる
+//   切る: w 45〜65% で w が m の0.95倍より低い(信頼しきれないのに売れている)。1,478R で 3倍ねらい 勝率15.6%・回収104.1(前半107.2/後半100.6、95%の幅 90〜119)。
+//     同じレースを逃げ＋抑えだと 25.8%・85.5。条件は同じデータから選んだので、上ぶれを含む
+//   逃げ一本: w 65%超・ねらい5倍以下。6,133R で 25.7%・84.9(逃げ＋抑え 26.2%・84.4、切る 10.8%・71.3)
+//   ほかは逃げ＋抑え。全体では 3倍 24.5%・86.3(固定の逃げ＋抑え 25.7%・84.2)
+const RP_DEF = { budget: 3000, aim: 3, inn: "auto", pop: "trim" };
 const RP_MIN = 3;
-const rpGet = () => { try { return { ...RP_DEF, ...JSON.parse(localStorage.getItem("boat_rp") || "{}") }; } catch (e) { return { ...RP_DEF }; } };
-const rpSet = (o) => { try { localStorage.setItem("boat_rp", JSON.stringify({ ...rpGet(), ...o })); } catch (e) { /* 保存できない環境 */ } };
+function rpInn(win, o3, inB, aim) {
+  let S = 0, m = 0;
+  Object.entries(o3).forEach(([k, o]) => { if (o > 0) { S += 1 / o; if (Number(k[0]) === inB) m += 1 / o; } });
+  const w = Number(win?.[inB]) || 0;
+  m = S ? m / S : 0;
+  if (!w || !m) return { inn: "any", w, m, why: "" };
+  if (w >= 0.45 && w <= 0.65 && w < m * 0.95) return { inn: "cut", w, m, why: "信頼しきれないのに売れているので、インを切ります" };
+  if (w > 0.65) return aim < 8 ? { inn: "only", w, m, why: "インが強いので、逃げ一本に絞ります" } : { inn: "any", w, m, why: "インは強いですが、高配当ねらいなので抑えも入れます" };
+  return { inn: "any", w, m, why: w < 0.45 ? "インが弱めなので、逃げ一本にはしません" : "切るほどインが売れすぎてはいないので、逃げ＋抑えで組みます" };
+}
+// v2: おまかせを足した時に、前の保存のインの選択だけおまかせに戻す
+const rpGet = () => { try { const j = JSON.parse(localStorage.getItem("boat_rp") || "{}"); if (!j.v2) delete j.inn; return { ...RP_DEF, ...j }; } catch (e) { return { ...RP_DEF }; } };
+const rpSet = (o) => { try { localStorage.setItem("boat_rp", JSON.stringify({ ...rpGet(), ...o, v2: 1 })); } catch (e) { /* 保存できない環境 */ } };
 function recoPlan(tk, o3, inB, opt) {
   const { budget, aim, inn, pop } = opt, U = Math.floor(budget / 100), c = {};
   (inn === "only" ? [...tk.s, tk.n1].filter((s) => s && s.b === inB) : tk.s).forEach((s, i) => { if (i > 1 && inn !== "cut" && aim < 8) return; [s, ...(s.ex || [])].forEach((q) => q.it.forEach((z) => { c[z.k] = c[z.k] || { k: z.k, p: z.p, o: o3[z.k] || 0 }; })); });
@@ -1443,8 +1459,10 @@ function recoPlan(tk, o3, inB, opt) {
 function rpCard(slot, live, po, closed, cmb) {
   const tk = (slot.post?.tk || slot.pre?.tk);
   if (!tk?.s?.length) return "";
-  const op = rpGet(), o3 = live?.["3t"] || {}, ok = Object.keys(o3).length > 60, inB = tk.in1 || 1, on = tkOn("tk_r");
-  const pick = (id, l) => `<select data-rp="${id}">${l.map(([v, t]) => `<option value="${v}" ${String(op[id]) === String(v) ? "selected" : ""}>${t}</option>`).join("")}</select>`;
+  const op = rpGet(), o3 = live?.["3t"] || {}, ok = Object.keys(o3).length > 60, inB = tk.in1 || 1, on = tkOn("tk_r"), set = op.inn;
+  const au = set === "auto" && ok ? rpInn((slot.post?.tk ? slot.post : slot.pre).win, o3, inB, op.aim) : null;
+  if (set === "auto") op.inn = au?.inn || "any";
+  const pick = (id, l) => `<select data-rp="${id}">${l.map(([v, t]) => `<option value="${v}" ${String(id === "inn" ? set : op[id]) === String(v) ? "selected" : ""}>${t}</option>`).join("")}</select>`;
   const s = op.inn === "only" ? [] : tk.s.filter((x) => op.inn !== "cut" || x.b !== inB), nm = (x) => `${x.b}の${esc(x.t)}`;
   const lead = op.inn === "only" ? `${inB}の逃げ一本` : !s.length ? "" : op.inn === "cut" ? `${inB}を切って、${s.slice(0, 2).map(nm).join("と")}から` : `${nm(s[0])}が本線${s[1] ? `、${nm(s[1])}を警戒` : ""}`;
   const r = ok ? recoPlan(tk, o3, inB, op) : null, solo = r && op.inn !== "only" && new Set([...r.bs, ...r.sel].map((z) => z.k[0])).size === 1 ? `　ほかの頭は${op.aim < 8 ? RP_MIN : 2}点以上入らないので、買わずにこの頭へ回しています` : "", yen = (x) => `${Math.round(x).toLocaleString()}円`, hit = po?.["3連単"] || [];
@@ -1453,19 +1471,21 @@ function rpCard(slot, live, po, closed, cmb) {
   return `<div class="card"><h2>おすすめの組み方</h2>
     <div class="rpf"><label>予算<span><input type="number" inputmode="numeric" step="100" min="300" max="100000" value="${op.budget}" data-rp="budget"> 円</span></label>
       <label>ねらい${pick("aim", [[2, "かため（2倍）"], [3, "ふつう（3倍）"], [5, "高め（5倍）"], [10, "高配当（10倍）"], [20, "大穴（20倍）"]])}</label>
-      <label>イン（${inB}）${pick("inn", [["any", "逃げ＋抑え"], ["only", "逃げ一本"], ["cut", "買わない"]])}</label>
+      <label>イン（${inB}）${pick("inn", [["auto", "おまかせ"], ["any", "逃げ＋抑え"], ["only", "逃げ一本"], ["cut", "買わない"]])}</label>
       <label>売れすぎの目${pick("pop", [["trim", "点数を絞る"], ["back", "元返しにする"], ["cut", "切る"]])}</label></div>
-    <div style="margin-top:8px"><b>${lead}</b></div>
+    <div style="margin-top:8px"><b>${set === "auto" && !ok ? "" : solo ? `${op.inn === "cut" ? `${inB}を切って、` : ""}${nm(s.find((x) => String(x.b) === (r.sel[0] || r.bs[0]).k[0]) || s[0])}から` : lead}</b></div>
+    ${au?.why ? `<div class="cnt" style="font-size:13px">${au.why}（${inB}の1着：予想 ${Math.round(au.w * 100)}%・売れ方 ${Math.round(au.m * 100)}%）</div>` : ""}
     ${!ok ? '<div class="cnt">オッズが出ると、買い目と金額を出します。</div>' : !r ? '<div class="cnt">この条件に合う目がありません。ねらいか予算を変えてみてください。</div>' : `
     <div class="cnt" style="font-size:13px">${all.length}点・${yen(cost)}　当たる見込み ${Math.round(Math.min(0.95, r.p + r.pb) * 100)}%${r.bs.length ? `（うち元返し ${Math.round(r.pb * 100)}%）` : ""}　当たれば ${yen(r.lo)}${r.hi > r.lo * 1.15 ? `〜${yen(r.hi)}` : "前後"}${solo ? `<br>${solo.trim()}` : ""}</div>
     <div class="tbl"><table class="cmp bdt"><thead><tr><th>買い目</th><th>オッズ</th><th>金額</th><th>払戻</th></tr></thead><tbody>${r.sel.map(row).join("")}${r.bs.length ? `<tr><td colspan="4" class="cnt" style="text-align:left">元返し（当たると予算が戻る分だけ）</td></tr>${r.bs.map(row).join("")}` : ""}</tbody></table></div>
     ${po ? `<div class="tkr">結果 ${ret ? `<b class="plus">${yen(ret)}</b>` : "0円"} <small class="cnt">（今出ているオッズで組んだ場合）</small></div>` : ""}
     <div class="tkh" style="margin-top:6px">${on ? '<small class="cnt">買った分は買い目メモに入っています</small>' : ""}<button class="pill2 ${on ? "on" : ""}" data-tkr="1" ${closed && !on ? "disabled" : ""}>${on ? "買った（取消）" : closed ? "締切" : "この金額で買った"}</button></div>`}
     <div class="note">展開買い目の目から、当たったときの倍率を先に決めて、予算の中で一番当たりやすくなるように組みます。どの目が当たっても同じくらい戻るように金額を分けるので、トリガミになりにくい組み方です。<br>
-      <b>イン</b>は、「逃げ＋抑え」なら本命のほかに抑えの頭も入れます。ただし3点以上（10倍以上のねらいは2点以上）入るときだけで、入らなければ買わずにその分をほかの目へ回します。1点だけの抑えはほとんど当たらないためです。「逃げ一本」は逃げの目だけ、「買わない」は逃げを切ります。<br>
+      <b>イン</b>の「おまかせ」は、レースごとに買い方を選びます。インの1着の予想が65%を超えるなら逃げ一本、45〜65%なのにオッズではそれより売れているならインを切り、ほかは逃げ＋抑えです。売れ方は今のオッズで見るので、締切が近づくと変わることがあります。<br>
+      「逃げ＋抑え」は本命のほかに抑えの頭も入れます。ただし3点以上（10倍以上のねらいは2点以上）入るときだけで、入らなければ買わずにその分をほかの目へ回します。1点だけの抑えはほとんど当たらないためです。「逃げ一本」は逃げの目だけ、「買わない」は逃げを切ります。<br>
       <b>売れすぎの目</b>は、サイトの確率に比べてオッズが安い人気の目（15倍未満）です。「点数を絞る」は人気の目も入れて全体の点数を減らします。「元返しにする」は人気の目を予算が戻る分だけ買い、残りでほかの目をねらいます。「切る」は買いません。<br>
       高配当・大穴と「インを買わない」では、穴の目も使います。オッズが動くと締切まで変わります。<br>
-      過去データ（14,431レース・予算3,000円・最終オッズ・逃げ＋抑えで点数を絞る）で勝てた率は、2倍 37%・3倍 26%・5倍 16%・10倍 9%・20倍 4%。逃げ一本は、2倍 34%・3倍 25%・5倍 15%。回収率はどれも84〜90%で、続けて買うと減っていく水準です。インを買わないと、勝てた率は2倍で17%、回収率は80%ほどに下がります。</div></div>`;
+      過去データ（14,431レース・予算3,000円・最終オッズ・逃げ＋抑えで点数を絞る）で勝てた率は、2倍 37%・3倍 26%・5倍 16%・10倍 9%・20倍 4%。逃げ一本は、2倍 34%・3倍 25%・5倍 15%。回収率はどれも84〜90%で、続けて買うと減っていく水準です。全レースでインを切ると、回収率は80%ほどに下がります。おまかせが切るレース（約1割）だけなら、勝てた率16%・回収率104%でした（3倍ねらい）。ただし条件を選ぶのに使ったデータでの成績なので、この先は下がる可能性があります。</div></div>`;
 }
 function tkCard(slot, live, po, closed, cmb) {
   const src = slot.post?.tk ? slot.post : slot.pre, tk = src?.tk;
@@ -1562,7 +1582,9 @@ async function drawBetTab(v, race, silent) {
   }; });
   $("view-race").querySelectorAll("[data-tkr]").forEach((b) => { b.onclick = () => {
     const n = nowJST(), late = state.date < n.date || (state.date === n.date && race.deadline && n.time.slice(0, 5) >= race.deadline);
-    const r = late ? null : recoPlan(tkNow, live?.["3t"] || {}, tkNow.in1 || 1, rpGet()), l = r ? [...r.bs, ...r.sel] : [];
+    const op = rpGet(), o3 = live?.["3t"] || {}, in1 = tkNow.in1 || 1;
+    if (op.inn === "auto") op.inn = rpInn((slot.post?.tk ? slot.post : slot.pre).win, o3, in1, op.aim).inn;
+    const r = late ? null : recoPlan(tkNow, o3, in1, op), l = r ? [...r.bs, ...r.sel] : [];
     if (tkOn("tk_r") || l.length) tkToggle("tk_r", l.map((z) => z.k), Object.fromEntries(l.map((z) => [z.k, z.n * 100])));
     drawBetTab(v, race, true);
   }; });
