@@ -422,7 +422,9 @@ function tenkaiBets(code, race, order, adj, racers, ents, bi, kc, o3) {
     cx = [...hs].flatMap((h) => r.all.filter((t) => t.c[0] === h).slice(0, TK_WIDE.top)).map((t) => ({ k: key(t), p: r4(t.p), o: o3[key(t)] || 0, e: t.p * (o3[key(t)] || 0) }))
       .filter((z) => !used.has(z.k) && z.o >= TK_WIDE.odds && z.e >= TK_WIDE.ev).sort((a, b) => b.p - a.p).map(({ e, ...z }) => z);
   }
-  return { s, cx, in1: order[1] };   // in1: 1コースの艇番(おすすめの組み方で インを切る ときに使う)
+  // n1 本命が逃げでないレースの逃げの6点(おすすめの組み方の「逃げ一本」用)
+  const q1 = pk[0].k !== 1 ? r.kp.find((q) => q.k === 1 && q.t === "逃げ") : null;
+  return { s, cx, ...(q1 ? { n1: { b: order[1], ...set(q1) } } : {}), in1: order[1] };   // in1: 1コースの艇番(おすすめの組み方で インを切る ときに使う)
 }
 function predictAll(code, race, bi, od, kake) {
   const base = predict(code, race, bi, od, kake, 0);
