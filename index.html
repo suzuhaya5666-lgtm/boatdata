@@ -371,6 +371,9 @@
   table.bdt tr.bhit td { background: #fff4e6; }
   .rpf { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; } .rpf label { font-size: 13px; color: var(--sub); display: flex; flex-direction: column; gap: 3px; } .rpf select, .rpf input { font-size: 16px; min-height: 40px; width: 100%; } .rpf span { display: flex; align-items: center; gap: 4px; }
   .tkk { font-weight: 700; } .tkb.tkb2 { border-top: 1px dashed var(--line); margin-left: 12px; } .tkv { font-weight: 700; }
+.rph { font-size: 15px; margin: 16px 0 6px; } .rpc { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; } .rpc .pill2 { min-height: 44px; } .rpc small { font-weight: 400; }
+  .rpx td { color: var(--sub); } .rpx td:first-child { opacity: .45; } .rpt { text-align: left !important; font-weight: 700; } .rpb { min-height: 40px; padding: 4px 8px !important; font-size: 13px; }
+  .rpg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 6px 0; } .rpg small { display: block; color: var(--sub); font-size: 12px; } .rpg b { font-size: 22px; line-height: 30px; display: block; }
   .tkb { padding: 10px 0; border-top: 1px solid var(--line); } .tkh { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; } .tkh .pill2 { margin-left: auto; min-height: 44px; } .tkh .pill2:disabled { opacity: .5; }
   .tkg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; margin-top: 6px; } .tkg > div { display: flex; align-items: center; gap: 3px; padding: 3px 4px; border-radius: 6px; } .tkg small { margin-left: 4px; } .tkg .tkhit { background: #fff4e6; } .tkr { margin-top: 6px; font-size: 13px; }
   tr.srow { cursor: pointer; }
@@ -1390,102 +1393,125 @@ function tkToggle(nm, ks, amts) {   // amts: 目ごとの金額(おすすめの�
   }
   memoSave(l);
 }
-// おすすめの組み方: 展開買い目の目から、当たったときの倍率(ねらい)を先に決めて、予算の中で金額まで配分する。設定はこの端末に覚える
-//   目は「確率×√オッズ」の高い順に、合成オッズがねらいを割らないところまで入れる。金額はどの目が当たっても同じくらい戻るように100円ずつ置く
-//   売れすぎ(確率×オッズが0.75未満・15倍未満)の扱い: trim ふつうに入れて点数を絞る / back 予算が戻る分だけ買い、残りでほかの目をねらう / cut 買わない
-// 検証(最終オッズのある14,431R・予算3,000円・インも買う・絞る): 2倍 勝率37.2%・回収84.1 / 3倍 25.7%・84.2 / 5倍 15.7%・86.1 / 10倍 8.5%・90.1 / 20倍 3.8%・83.7。前後半の差は小さい
-//   抑えの頭が1点だけの目は当たる率2〜3%(2・3倍ねらい)で、外して本命に回しても回収は同じ(勝率は2ポイントほど下がる)。2026/12/29 から最低3点(10倍以上は2点)
-//   逃げ一本: 2倍 34.4%・83.5 / 3倍 24.9%・84.4 / 5倍 15.1%・85.8 / 10倍 7.0%・86.4
-//   確率の高い順に入れるより、勝率は同じで回収が 1〜5 高い。インを切ると 2倍 16.9%・79.5、5倍 12.4%・80.0、10倍 7.6%・82.0。元返しは 3倍で 当たる率35.6%(うち元返しの目16.6%)・82.7
-// おまかせ(inn: "auto"): レースごとにインの扱いを決める。1コースの1着率をサイトの予想 w とオッズから出した売れ方 m で比べる
-//   切る: w 45〜65% で w が m の0.95倍より低い(信頼しきれないのに売れている)。1,478R で 3倍ねらい 勝率15.6%・回収104.1(前半107.2/後半100.6、95%の幅 90〜119)。
-//     同じレースを逃げ＋抑えだと 25.8%・85.5。条件は同じデータから選んだので、上ぶれを含む
-//   逃げ一本: w 65%超・ねらい5倍以下。6,133R で 25.7%・84.9(逃げ＋抑え 26.2%・84.4、切る 10.8%・71.3)
-//   ほかは逃げ＋抑え。全体では 3倍 24.5%・86.3(固定の逃げ＋抑え 25.7%・84.2)
-const RP_DEF = { budget: 3000, aim: 3, inn: "auto", pop: "trim" };
-const RP_MIN = 3;
-function rpInn(win, o3, inB, aim) {
+// おすすめの組み方: 展開を出す → どれが濃厚か → 展開ごとの目 → オッズを見て切る・配分 → 合成オッズを見て入るか決める、の順に組む
+//   合成オッズは先に決めない。出した目の合成オッズがいくつになるかを見て、削る・足す・見送るを決める
+//   1. 展開: 展開買い目の本命・抑え・穴(と同じ艇の別の決まり手)。最初に選ぶ展開は1コースの1着率を予想 w とオッズから出した売れ方 m で比べて決める(rpInn)
+//        w 45〜65% で w が m の0.95倍より低い → インを切る / w 65%超 → 逃げだけ / ほか → 本命と抑え
+//   2. 切る目: 確率×オッズが RP_CHEAP 未満(来やすさに比べて安すぎる)。素の合成が RP_IN 倍以上なら切らない。残りが3点未満になった頭は、いちばん濃い頭のほかは丸ごと外す
+//   3. 配分: thick √(確率÷オッズ) に比例(濃い目を厚く) / even どれが当たっても同じ払戻
+// 検証(最終オッズのある14,431R・予算3,000円)。切る前(素)の合成オッズの帯で: 2倍未満 回収81.1 / 2〜3倍 82.4 / 3〜5倍 80.5 / 5倍以上 904R 107.0(前半102・後半114、95%の幅 89〜127、上位5本を除くと96)
+//   5倍以上はほとんど(870R)がインを切ると判定したレース。5倍未満では合成オッズの高さで回収は変わらない。「3倍ねらい」のように先に決めて組むと、この差は見えなくなる
+//   安すぎる目を切ると 5倍未満で 81→84(当たる率は 5〜11ポイント下がる)、5倍以上では 107→99 と悪くなるので切らない。濃い目を厚くすると 83.0→84.0
+//   全体: 当たる率35.2%(見込み35.6%)・回収86.1(前半86.9/後半85.2)。素の合成5倍以上 904R 14.9%・108.8 / 5倍未満 36.5%・84.6。
+//   安い目を切らない 44.6%・84.0、元返し 44.6%・83.8。条件は同じデータから選んだので、上ぶれを含む
+const RP_DEF = { budget: 3000, pop: "cut", al: "thick" };
+const RP_MIN = 3, RP_CHEAP = 0.6, RP_IN = 5;
+function rpInn(win, o3, inB) {
   let S = 0, m = 0;
   Object.entries(o3).forEach(([k, o]) => { if (o > 0) { S += 1 / o; if (Number(k[0]) === inB) m += 1 / o; } });
   const w = Number(win?.[inB]) || 0;
   m = S ? m / S : 0;
-  if (!w || !m) return { inn: "any", w, m, why: "" };
-  if (w >= 0.45 && w <= 0.65 && w < m * 0.95) return { inn: "cut", w, m, why: "信頼しきれないのに売れているので、インを切ります" };
-  if (w > 0.65) return aim < 8 ? { inn: "only", w, m, why: "インが強いので、逃げ一本に絞ります" } : { inn: "any", w, m, why: "インは強いですが、高配当ねらいなので抑えも入れます" };
-  return { inn: "any", w, m, why: w < 0.45 ? "インが弱めなので、逃げ一本にはしません" : "切るほどインが売れすぎてはいないので、逃げ＋抑えで組みます" };
+  return { w, m, inn: !w || !m ? "any" : w >= 0.45 && w <= 0.65 && w < m * 0.95 ? "cut" : w > 0.65 ? "only" : "any" };
 }
-// v2: おまかせを足した時に、前の保存のインの選択だけおまかせに戻す
-const rpGet = () => { try { const j = JSON.parse(localStorage.getItem("boat_rp") || "{}"); if (!j.v2) delete j.inn; return { ...RP_DEF, ...j }; } catch (e) { return { ...RP_DEF }; } };
-const rpSet = (o) => { try { localStorage.setItem("boat_rp", JSON.stringify({ ...rpGet(), ...o, v2: 1 })); } catch (e) { /* 保存できない環境 */ } };
-function recoPlan(tk, o3, inB, opt) {
-  const { budget, aim, inn, pop } = opt, U = Math.floor(budget / 100), c = {};
-  (inn === "only" ? [...tk.s, tk.n1].filter((s) => s && s.b === inB) : tk.s).forEach((s, i) => { if (i > 1 && inn !== "cut" && aim < 8) return; [s, ...(s.ex || [])].forEach((q) => q.it.forEach((z) => { c[z.k] = c[z.k] || { k: z.k, p: z.p, o: o3[z.k] || 0 }; })); });
-  let l = Object.values(c).filter((z) => z.o > 1 && (inn !== "cut" || Number(z.k[0]) !== inB));
-  const hot = (z) => z.p * z.o < 0.75 && z.o < 15, key = (z) => z.p * Math.sqrt(z.o);
-  if (pop === "cut") l = l.filter((z) => !hot(z));
-  l.sort((a, b) => key(b) - key(a));
-  const bs = [];
-  let bu = 0;
-  if (pop === "back") l.filter(hot).sort((a, b) => b.p - a.p).slice(0, 3).forEach((z) => { const n = Math.ceil(U / z.o); if (bu + n <= U * 0.5) { bs.push({ ...z, n, back: 1 }); bu += n; } });
-  const rest = U - bu;
-  const take = (ban) => {
-    const a = [];
-    let used = 0;
-    l.forEach((z) => {
-      if (ban.has(z.k[0]) || bs.some((x) => x.k === z.k) || a.length >= Math.min(10, rest)) return;
-      const n = Math.max(1, U * aim / z.o);
-      if (used + n <= rest + 1e-9) { a.push({ ...z, n: 1 }); used += n; }
-    });
-    return a;
-  };
-  // 頭ごとに見て、一番見込みのある頭のほかは RP_MIN 点以上入らなければ買わず、その分をほかの目に回す(1点だけの抑えはほとんど当たらない)
-  const ban = new Set(), min = aim < 8 ? RP_MIN : 2;
-  let sel = take(ban);
-  for (;;) {
-    const g = {}, ps = (h) => g[h].reduce((a, z) => a + z.p, 0);
-    sel.forEach((z) => { (g[z.k[0]] = g[z.k[0]] || []).push(z); });
-    const hs = Object.keys(g).sort((a, b) => ps(a) - ps(b)), w = hs.slice(0, -1).find((h) => g[h].length < min);
-    if (!w) break;
-    ban.add(w);
-    sel = take(ban);
+function rpScenes(tk) {
+  const l = [];
+  [...tk.s, tk.n1].forEach((s, i) => { if (!s) return; [s, ...(s.ex || [])].forEach((q, j) => {
+    const id = `${s.b}${q.t}`;
+    if (!l.some((x) => x.id === id)) l.push({ id, b: s.b, t: q.t, p: q.p || 0, it: q.it, r: i < 3 && !j ? i : 9 });
+  }); });
+  return l;
+}
+function rpBuild(tk, win, o3, inB, op, man) {
+  const sc = rpScenes(tk), a = rpInn(win, o3, inB), top = sc.filter((x) => x.r < 9);
+  const ins = sc.filter((x) => x.b === inB && x.t === "逃げ"), out = top.filter((x) => x.b !== inB);
+  const auto = (a.inn === "cut" && out.length ? out : a.inn === "only" && ins.length ? ins : top).slice(0, 2).map((x) => x.id);
+  const on = man?.sc || auto, S = Object.values(o3).reduce((q, o) => q + (o > 0 ? 1 / o : 0), 0), l = [];
+  sc.filter((x) => on.includes(x.id)).forEach((x) => x.it.forEach((z) => {
+    // m 当たる見込み: サイトの確率と市場の確率を混ぜたもの。1.35 は過去データの実際の的中率に合わせる係数
+    if (o3[z.k] > 1 && !l.some((y) => y.k === z.k)) l.push({ k: z.k, p: z.p, o: o3[z.k], id: x.id, h: z.k[0], m: 1.35 * Math.pow(z.p, 0.21) * Math.pow(1 / o3[z.k] / S, 0.86) });
+  }));
+  const gou = (q) => (q.length ? 1 / q.reduce((s, z) => s + 1 / z.o, 0) : 0), sum = (q, k) => q.reduce((s, z) => s + z[k], 0);
+  const g0 = gou(l), cheap = (z) => z.p * z.o < RP_CHEAP;
+  if (op.pop === "cut" && g0 < RP_IN) {
+    l.forEach((z) => { if (cheap(z)) z.why = "安い"; });
+    if (l.every((z) => z.why)) l.forEach((z) => { delete z.why; });
+    const hs = [...new Set(l.map((z) => z.h))].sort((x, y) => sum(l.filter((z) => z.h === y && !z.why), "p") - sum(l.filter((z) => z.h === x && !z.why), "p"));
+    hs.slice(1).forEach((h) => { const q = l.filter((z) => z.h === h && !z.why); if (q.length < RP_MIN) q.forEach((z) => { z.why = "点数不足"; }); });
+    // 自分で選んだ展開は外さない。3点残らない頭は切った目を戻す
+    if (man?.sc) hs.forEach((h) => { const q = l.filter((z) => z.h === h); if (q.filter((z) => !z.why).length < RP_MIN) q.forEach((z) => { delete z.why; }); });
   }
-  if (!sel.length) return null;
-  for (let i = sel.length; i < rest; i++) sel.reduce((a, z) => (z.n * z.o < a.n * a.o ? z : a)).n++;
-  // 当たる見込み: サイトの確率と市場の確率を混ぜたもの。1.35 は過去データの実際の的中率に合わせる係数
-  const S = Object.values(o3).reduce((a, o) => a + (o > 0 ? 1 / o : 0), 0), pr = (z) => 1.35 * Math.pow(z.p, 0.21) * Math.pow(1 / z.o / S, 0.86);
-  const sum = (a) => Math.min(0.95, a.reduce((x, z) => x + pr(z), 0));
-  return { sel, bs, p: sum(sel), pb: sum(bs), lo: Math.min(...sel.map((z) => z.n * z.o)) * 100, hi: Math.max(...sel.map((z) => z.n * z.o)) * 100 };
+  l.forEach((z) => { const v = man?.eye?.[z.k]; if (v === 1) delete z.why; else if (v === 0) z.why = "外した"; });
+  const U = Math.floor(op.budget / 100);
+  let buy = l.filter((z) => !z.why);
+  buy.slice().sort((x, y) => x.p - y.p).slice(0, Math.max(0, buy.length - U)).forEach((z) => { z.why = "予算不足"; });
+  buy = buy.filter((z) => !z.why);
+  // 配分: 元返しにする目は予算が戻る分だけ(合わせて予算の半分まで)。残りを100円ずつ、割合からいちばん遅れている目へ
+  let rest = U;
+  if (op.pop === "back") buy.filter(cheap).sort((x, y) => y.p - x.p).forEach((z) => { const n = Math.ceil(U / z.o); if (n <= rest - U / 2 && n + buy.filter((y) => y !== z && !y.n).length <= rest) { z.n = n; z.back = 1; rest -= n; } });
+  const q = buy.filter((z) => !z.back), wt = (z) => (op.al === "even" ? 1 / z.o : Math.sqrt(z.p / z.o)), T = q.reduce((s, z) => s + wt(z), 0);
+  q.forEach((z) => { z.n = 1; });
+  if (q.length) for (let r = rest - q.length; r > 0; r--) q.reduce((x, y) => (op.al === "even" ? y.n * y.o < x.n * x.o : wt(y) / T * rest - y.n > wt(x) / T * rest - x.n) ? y : x).n++;
+  const st = (b) => ({ g: gou(b), hit: Math.min(0.95, sum(b, "m")), n: b.length });
+  return { a, sc, auto, on, l, buy, g0, ...st(buy), st, isAuto: !man?.sc };
 }
+// 予算・売れすぎの扱い・配分はこの端末に覚える。選び直した展開と目(man)はレースごとに、開いている間だけ覚える
+const rpGet = () => { try { const j = JSON.parse(localStorage.getItem("boat_rp") || "{}"); return { budget: Number(j.budget) || RP_DEF.budget, pop: j.v3 && j.pop || RP_DEF.pop, al: j.al || RP_DEF.al }; } catch (e) { return { ...RP_DEF }; } };
+const rpSet = (o) => { try { localStorage.setItem("boat_rp", JSON.stringify({ ...rpGet(), ...o, v3: 1 })); } catch (e) { /* 保存できない環境 */ } };
+const rpKey = () => `${state.date}|${state.venue}|${state.race}`;
+const rpMan = () => state.rpm?.[rpKey()] || null;
+const rpManSet = (m) => { state.rpm = { ...(state.rpm || {}), [rpKey()]: m }; };
+function rpNow(slot, live) {
+  const src = slot?.post?.tk ? slot.post : slot?.pre, tk = src?.tk, o3 = live?.["3t"] || {};
+  return tk?.s?.length ? { tk, inB: tk.in1 || 1, ok: Object.keys(o3).length > 60, r: rpBuild(tk, src.win, o3, tk.in1 || 1, rpGet(), rpMan()) } : null;
+}
+// 「1点削る」は来やすさに比べていちばん安い目、「1点足す」は外している目でいちばん来やすい目
+const rpLess = (r) => (r.buy.length > 1 ? r.buy.reduce((a, z) => (z.p * z.o < a.p * a.o ? z : a)) : null);
+const rpMore = (r) => r.l.filter((z) => z.why && z.why !== "予算不足").reduce((a, z) => (!a || z.p > a.p ? z : a), null);
 function rpCard(slot, live, po, closed, cmb) {
-  const tk = (slot.post?.tk || slot.pre?.tk);
-  if (!tk?.s?.length) return "";
-  const op = rpGet(), o3 = live?.["3t"] || {}, ok = Object.keys(o3).length > 60, inB = tk.in1 || 1, on = tkOn("tk_r"), set = op.inn;
-  const au = set === "auto" && ok ? rpInn((slot.post?.tk ? slot.post : slot.pre).win, o3, inB, op.aim) : null;
-  if (set === "auto") op.inn = au?.inn || "any";
-  const pick = (id, l) => `<select data-rp="${id}">${l.map(([v, t]) => `<option value="${v}" ${String(id === "inn" ? set : op[id]) === String(v) ? "selected" : ""}>${t}</option>`).join("")}</select>`;
-  const s = op.inn === "only" ? [] : tk.s.filter((x) => op.inn !== "cut" || x.b !== inB), nm = (x) => `${x.b}の${esc(x.t)}`;
-  const lead = op.inn === "only" ? `${inB}の逃げ一本` : !s.length ? "" : op.inn === "cut" ? `${inB}を切って、${s.slice(0, 2).map(nm).join("と")}から` : `${nm(s[0])}が本線${s[1] ? `、${nm(s[1])}を警戒` : ""}`;
-  const r = ok ? recoPlan(tk, o3, inB, op) : null, solo = r && op.inn !== "only" && new Set([...r.bs, ...r.sel].map((z) => z.k[0])).size === 1 ? `　ほかの頭は${op.aim < 8 ? RP_MIN : 2}点以上入らないので、買わずにこの頭へ回しています` : "", yen = (x) => `${Math.round(x).toLocaleString()}円`, hit = po?.["3連単"] || [];
-  const row = (z) => `<tr class="${hit.some((x) => x.combo === z.k) ? "bhit" : ""}"><td style="white-space:nowrap">${cmb(z.k)}</td><td>${z.o}倍</td><td><b>${yen(z.n * 100)}</b></td><td>${yen(z.n * z.o * 100)}</td></tr>`;
-  const all = r ? [...r.bs, ...r.sel] : [], cost = all.reduce((a, z) => a + z.n * 100, 0), ret = all.reduce((a, z) => a + z.n * (hit.find((x) => x.combo === z.k)?.yen || 0), 0);
+  const q = rpNow(slot, live);
+  if (!q) return "";
+  const { r, inB, ok } = q, op = rpGet(), man = rpMan(), on = tkOn("tk_r"), hit = po?.["3連単"] || [];
+  const yen = (x) => `${Math.round(x).toLocaleString()}円`, pc = (x) => `${Math.round(x * 100)}%`, x1 = (x) => `${x.toFixed(x < 10 ? 1 : 0)}倍`;
+  const pick = (id, l) => `<select data-rp="${id}">${l.map(([v, t]) => `<option value="${v}" ${op[id] === v ? "selected" : ""}>${t}</option>`).join("")}</select>`;
+  const why = !ok || !r.a.m ? "" : `${man ? "最初の案：" : ""}${{ cut: `${inB}は信頼しきれないのに売れているので、切って組みます`, only: `${inB}が強いので、逃げに絞ります`, any: r.a.w < 0.45 ? `${inB}が弱めなので、逃げだけに絞らず組みます` : "本命と抑えで組みます" }[r.a.inn]}（${inB}の1着：予想 ${pc(r.a.w)}・売れ方 ${pc(r.a.m)}）`;
+  const nm = ["本命", "抑え", "穴"], sc = [...r.sc].sort((a, b) => a.r - b.r || b.p - a.p);
+  const chips = sc.map((x) => `<button class="pill2 ${r.on.includes(x.id) ? "on" : ""}" data-rps="${esc(x.id)}">${x.r < 9 ? `<small>${nm[x.r]}</small> ` : ""}${x.b} ${esc(x.t)} ${pc(x.p)}</button>`).join("");
+  const cost = r.buy.reduce((a, z) => a + z.n * 100, 0), pays = r.buy.map((z) => z.n * z.o * 100), lo = Math.min(...pays), hi = Math.max(...pays);
+  const row = (z) => `<tr data-rpe="${z.k}" data-v="${z.why ? 1 : 0}" class="${z.why ? "rpx" : ""}${hit.some((x) => x.combo === z.k) ? " bhit" : ""}"><td style="white-space:nowrap">${cmb(z.k)}</td><td>${z.o}倍</td>${z.why ? `<td colspan="2">${z.why}</td>` : `<td><b>${yen(z.n * 100)}</b>${z.back ? "<br><small>元返し</small>" : ""}</td><td>${yen(z.n * z.o * 100)}</td>`}<td><button class="rpb" aria-label="${z.k}を${z.why ? "入れる" : "外す"}">${z.why ? "入れる" : "外す"}</button></td></tr>`;
+  const list = sc.filter((x) => r.on.includes(x.id)).map((x) => { const l = r.l.filter((z) => z.id === x.id).sort((a, b) => b.p - a.p); return l.length ? `<tr><td colspan="5" class="rpt">${x.b}の${esc(x.t)}</td></tr>${l.map(row).join("")}` : ""; }).join("");
+  const less = rpLess(r), more = rpMore(r), ls = less && r.st(r.buy.filter((z) => z !== less)), ms = more && r.st([...r.buy, more]);
+  const tip = (t, z, s) => `<button class="pill2" data-rpt="${z.k}" data-v="${t === "足す" ? 1 : 0}">${z.k} を${t}<br><small>合成 ${x1(s.g)}・見込み ${pc(s.hit)}</small></button>`;
+  const good = !man && r.g0 >= RP_IN;
+  const jd = good ? ["入る候補", "展開から素直に出した目で合成5倍以上つくレースです。過去は当たる率15%、回収率109%でした（904レース）。当たる回数は少ない形です。"]
+    : r.g < 1.5 ? ["削るか見送り", "当たっても増える分が少ない組み方です。目を削って合成が上がるか、見送るかを考えるところです。"]
+    : r.hit * r.g < 0.75 ? ["見送り寄り", "合成オッズのわりに、当たる見込みが低めです。"]
+    : man ? ["自分で決める", `選び直した組み方なので、過去の成績はありません。見込み${pc(r.hit)}が、五分に必要な${pc(1 / r.g)}と比べてどうかで決めてください。`]
+    : ["決め手なし", "過去の回収率は84%前後の形です。合成オッズの高さだけでは良し悪しが分かれないので、展開に自信があるかで決めてください。"];
+  const ret = r.buy.reduce((a, z) => a + z.n * (hit.find((x) => x.combo === z.k)?.yen || 0), 0);
   return `<div class="card"><h2>おすすめの組み方</h2>
+    <h3 class="rph">1. 展開を選ぶ</h3>
+    ${why ? `<div class="cnt" style="font-size:13px">${why}</div>` : ""}
+    <div class="rpc">${chips}</div>
+    ${man ? '<button class="pill2" data-rpz="1" style="margin-top:8px">最初の組み方に戻す</button>' : ""}
+    ${!ok ? '<div class="cnt" style="margin-top:10px">オッズが出ると、目の切り方・金額・合成オッズを出します。</div>' : `
+    <h3 class="rph">2. 目を切る・配分する</h3>
     <div class="rpf"><label>予算<span><input type="number" inputmode="numeric" step="100" min="300" max="100000" value="${op.budget}" data-rp="budget"> 円</span></label>
-      <label>ねらい${pick("aim", [[2, "かため（2倍）"], [3, "ふつう（3倍）"], [5, "高め（5倍）"], [10, "高配当（10倍）"], [20, "大穴（20倍）"]])}</label>
-      <label>イン（${inB}）${pick("inn", [["auto", "おまかせ"], ["any", "逃げ＋抑え"], ["only", "逃げ一本"], ["cut", "買わない"]])}</label>
-      <label>売れすぎの目${pick("pop", [["trim", "点数を絞る"], ["back", "元返しにする"], ["cut", "切る"]])}</label></div>
-    <div style="margin-top:8px"><b>${set === "auto" && !ok ? "" : solo ? `${op.inn === "cut" ? `${inB}を切って、` : ""}${nm(s.find((x) => String(x.b) === (r.sel[0] || r.bs[0]).k[0]) || s[0])}から` : lead}</b></div>
-    ${au?.why ? `<div class="cnt" style="font-size:13px">${au.why}（${inB}の1着：予想 ${Math.round(au.w * 100)}%・売れ方 ${Math.round(au.m * 100)}%）</div>` : ""}
-    ${!ok ? '<div class="cnt">オッズが出ると、買い目と金額を出します。</div>' : !r ? '<div class="cnt">この条件に合う目がありません。ねらいか予算を変えてみてください。</div>' : `
-    <div class="cnt" style="font-size:13px">${all.length}点・${yen(cost)}　当たる見込み ${Math.round(Math.min(0.95, r.p + r.pb) * 100)}%${r.bs.length ? `（うち元返し ${Math.round(r.pb * 100)}%）` : ""}　当たれば ${yen(r.lo)}${r.hi > r.lo * 1.15 ? `〜${yen(r.hi)}` : "前後"}${solo ? `<br>${solo.trim()}` : ""}</div>
-    <div class="tbl"><table class="cmp bdt"><thead><tr><th>買い目</th><th>オッズ</th><th>金額</th><th>払戻</th></tr></thead><tbody>${r.sel.map(row).join("")}${r.bs.length ? `<tr><td colspan="4" class="cnt" style="text-align:left">元返し（当たると予算が戻る分だけ）</td></tr>${r.bs.map(row).join("")}` : ""}</tbody></table></div>
+      <label>安すぎる目${pick("pop", [["cut", "切る"], ["back", "元返しにする"], ["keep", "そのまま買う"]])}</label>
+      <label>配分${pick("al", [["thick", "濃い目を厚く"], ["even", "払戻をそろえる"]])}</label></div>
+    <div class="tbl"><table class="cmp bdt"><thead><tr><th>買い目</th><th>オッズ</th><th>金額</th><th>払戻</th><th></th></tr></thead><tbody>${list}</tbody></table></div>
+    <h3 class="rph">3. 合成オッズを見て決める</h3>
+    ${!r.buy.length ? '<div class="cnt">買う目がありません。</div>' : `
+    <div class="rpg"><div><small>合成オッズ</small><b>${x1(r.g)}</b></div><div><small>当たる見込み</small><b>${pc(r.hit)}</b></div><div><small>五分に必要</small><b>${pc(1 / r.g)}</b></div></div>
+    <div class="cnt" style="font-size:13px">${r.n}点・${yen(cost)}　当たれば ${yen(lo)}${hi > lo * 1.15 ? `〜${yen(hi)}` : "前後"}${lo < cost ? "（一部トリガミ）" : ""}</div>
+    <div style="margin-top:6px"><b>${jd[0]}</b><div class="cnt" style="font-size:13px">${jd[1]}</div></div>
+    <div class="rpc">${less ? tip("削る", less, ls) : ""}${more ? tip("足す", more, ms) : ""}</div>
     ${po ? `<div class="tkr">結果 ${ret ? `<b class="plus">${yen(ret)}</b>` : "0円"} <small class="cnt">（今出ているオッズで組んだ場合）</small></div>` : ""}
-    <div class="tkh" style="margin-top:6px">${on ? '<small class="cnt">買った分は買い目メモに入っています</small>' : ""}<button class="pill2 ${on ? "on" : ""}" data-tkr="1" ${closed && !on ? "disabled" : ""}>${on ? "買った（取消）" : closed ? "締切" : "この金額で買った"}</button></div>`}
-    <div class="note">展開買い目の目から、当たったときの倍率を先に決めて、予算の中で一番当たりやすくなるように組みます。どの目が当たっても同じくらい戻るように金額を分けるので、トリガミになりにくい組み方です。<br>
-      <b>イン</b>の「おまかせ」は、レースごとに買い方を選びます。インの1着の予想が65%を超えるなら逃げ一本、45〜65%なのにオッズではそれより売れているならインを切り、ほかは逃げ＋抑えです。売れ方は今のオッズで見るので、締切が近づくと変わることがあります。<br>
-      「逃げ＋抑え」は本命のほかに抑えの頭も入れます。ただし3点以上（10倍以上のねらいは2点以上）入るときだけで、入らなければ買わずにその分をほかの目へ回します。1点だけの抑えはほとんど当たらないためです。「逃げ一本」は逃げの目だけ、「買わない」は逃げを切ります。<br>
-      <b>売れすぎの目</b>は、サイトの確率に比べてオッズが安い人気の目（15倍未満）です。「点数を絞る」は人気の目も入れて全体の点数を減らします。「元返しにする」は人気の目を予算が戻る分だけ買い、残りでほかの目をねらいます。「切る」は買いません。<br>
-      高配当・大穴と「インを買わない」では、穴の目も使います。オッズが動くと締切まで変わります。<br>
-      過去データ（14,431レース・予算3,000円・最終オッズ・逃げ＋抑えで点数を絞る）で勝てた率は、2倍 37%・3倍 26%・5倍 16%・10倍 9%・20倍 4%。逃げ一本は、2倍 34%・3倍 25%・5倍 15%。回収率はどれも84〜90%で、続けて買うと減っていく水準です。全レースでインを切ると、回収率は80%ほどに下がります。おまかせが切るレース（約1割）だけなら、勝てた率16%・回収率104%でした（3倍ねらい）。ただし条件を選ぶのに使ったデータでの成績なので、この先は下がる可能性があります。</div></div>`;
+    <div class="tkh" style="margin-top:6px">${on ? '<small class="cnt">買った分は買い目メモに入っています</small>' : ""}<button class="pill2 ${on ? "on" : ""}" data-tkr="1" ${closed && !on ? "disabled" : ""}>${on ? "買った（取消）" : closed ? "締切" : "この金額で買った"}</button></div>`}`}
+    <div class="note">ねらう倍率は先に決めません。展開を出し、展開ごとの目を並べ、オッズを見て切る目と金額を決めたあと、合成オッズがいくつになったかで入るかを決めます。<br>
+      <b>展開</b>は押すと入れたり外したりできます。％はその決まり手になる予想です。最初の選び方は、1コースの予想が65%を超えるなら逃げだけ、45〜65%なのにオッズではそれより売れているならインを切り、ほかは本命と抑えです。<br>
+      <b>安すぎる目</b>は、予想の来やすさに比べてオッズが安い目です（確率×オッズが0.6未満）。切った結果、2番手以下の頭が1〜2点しか残らない時は、その頭ごと外します。切る前の合成が5倍以上あるレースでは切りません。「元返しにする」は、予算が戻る分だけ買います。<br>
+      <b>合成オッズ</b>は、全部の目をまとめて1つの券と見た倍率です。「五分に必要」は、その合成オッズで損も得もしない当たる率で、見込みがこれより低いと長く続ければ減ります。<br>
+      過去データ（14,431レース・予算3,000円・最終オッズ）では、最初の組み方で当たる率35%、回収率86%。切る前の合成が5倍以上だった904レースだけが109%で、5倍未満は合成の高さに関係なく84%前後でした。5倍以上の条件は同じデータから見つけたので、この先は下がる可能性があります。手で選び直した組み方の成績は調べていません。</div></div>`;
 }
 function tkCard(slot, live, po, closed, cmb) {
   const src = slot.post?.tk ? slot.post : slot.pre, tk = src?.tk;
@@ -1575,19 +1601,21 @@ async function drawBetTab(v, race, silent) {
       </div>`;
   }
   const tkNow = slot?.post?.tk || slot?.pre?.tk;
+  const rp = (sel, f) => $("view-race").querySelectorAll(sel).forEach((b) => { b.onclick = () => { f(b); drawBetTab(v, race, true); }; });
   $("view-race").querySelectorAll("[data-rp]").forEach((b) => { b.onchange = () => {
     const k = b.dataset.rp;
-    rpSet({ [k]: k === "budget" ? Math.min(100000, Math.max(300, Math.floor((Number(b.value) || RP_DEF.budget) / 100) * 100)) : k === "aim" ? Number(b.value) : b.value });
+    rpSet({ [k]: k === "budget" ? Math.min(100000, Math.max(300, Math.floor((Number(b.value) || RP_DEF.budget) / 100) * 100)) : b.value });
     drawBetTab(v, race, true);
   }; });
-  $("view-race").querySelectorAll("[data-tkr]").forEach((b) => { b.onclick = () => {
+  rp("[data-rps]", (b) => { const on = rpNow(slot, live).r.on, id = b.dataset.rps, sc = on.includes(id) ? on.filter((x) => x !== id) : [...on, id]; if (sc.length) rpManSet({ ...rpMan(), sc }); });
+  rp("[data-rpe]", (b) => rpManSet({ ...rpMan(), eye: { ...rpMan()?.eye, [b.dataset.rpe]: Number(b.dataset.v) } }));
+  rp("[data-rpt]", (b) => rpManSet({ ...rpMan(), eye: { ...rpMan()?.eye, [b.dataset.rpt]: Number(b.dataset.v) } }));
+  rp("[data-rpz]", () => rpManSet(null));
+  rp("[data-tkr]", () => {
     const n = nowJST(), late = state.date < n.date || (state.date === n.date && race.deadline && n.time.slice(0, 5) >= race.deadline);
-    const op = rpGet(), o3 = live?.["3t"] || {}, in1 = tkNow.in1 || 1;
-    if (op.inn === "auto") op.inn = rpInn((slot.post?.tk ? slot.post : slot.pre).win, o3, in1, op.aim).inn;
-    const r = late ? null : recoPlan(tkNow, o3, in1, op), l = r ? [...r.bs, ...r.sel] : [];
+    const l = late ? [] : rpNow(slot, live)?.r.buy || [];
     if (tkOn("tk_r") || l.length) tkToggle("tk_r", l.map((z) => z.k), Object.fromEntries(l.map((z) => [z.k, z.n * 100])));
-    drawBetTab(v, race, true);
-  }; });
+  });
   $("view-race").querySelectorAll("[data-tk]").forEach((b) => { b.onclick = () => {
     const nm = b.dataset.tk, bk = tkBlocks(tkNow).find((x) => x.nm === nm), n = nowJST();
     const late = state.date < n.date || (state.date === n.date && race.deadline && n.time.slice(0, 5) >= race.deadline);
